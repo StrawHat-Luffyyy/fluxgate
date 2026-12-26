@@ -1,123 +1,62 @@
-# FluxGate Architecture
+# Architecture
 
-This document outlines the high-level architecture, technology choices, and request lifecycle for the FluxGate API Gateway.
+What runs, what each part owns, and what happens when a part fails. Reasons for the larger choices are in [`adr/`](adr/). The path of a single request is in [RequestLifecycle.md](RequestLifecycle.md).
 
-## Core Request Lifecycle
+## Processes
 
-1. **Edge Proxy:** Traffic hits **Cloudflare** for SSL termination and initial DDoS protection.
-2. **Gateway Entry:** The request reaches the **Hono** router running on **Node.js**.
-3. **Authentication & Identity:** Middleware validates the **JWT** or **API Key**, extracting the Tenant ID.
-4. **Traffic Control:** The request hits the **Redis**-backed rate limiter (Sliding Window Log via Lua).
-5. **Auditing (Async):** Request metadata is fired into **Kafka** for non-blocking audit logging.
-6. **Intelligence (Async):** Request vectors are passed to the **ONNX Runtime** to detect anomalies using an **Isolation Forest** model.
-7. **Routing:** Valid, within-limit requests are proxied to the upstream destination.
+| Process | Code | Job |
+| --- | --- | --- |
+| Gateway | `src/` | Proxies tenant traffic, serves the dashboard API, receives alerts and delivers webhooks. One Node process using Hono |
+| Dashboard | `frontend/` | Next.js app that calls the dashboard API from the browser. Holds no secrets and has no server-side data access |
+| Consumer | `ai-service/` | Python process that reads traffic events from Kafka, scores them and posts alerts to the gateway |
 
-## State & Persistence
+They share data only through Kafka, the signed `/internal/alerts` endpoint and the HTTP API. The consumer has no access to Postgres or Redis.
 
-- **Database:** PostgreSQL (Neon Serverless)
-- **ORM:** Drizzle ORM (Edge-compatible, low overhead)
-- **Driver:** `postgres.js` (Robust connection pooling)
+## Stores
 
-## Cache & Distributed State
+| Store | Holds | If it is down |
+| --- | --- | --- |
+| Postgres (Drizzle, `postgres.js`) | Tenants, users, hashed API keys, routes, rate limit settings, request logs, anomalies, webhook endpoints and deliveries | Not ready (503). Keys and routes already cached in Redis keep working until they expire; everything else fails closed |
+| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and settings, the login throttle, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting. Webhooks wait in Postgres until the sweeper re-queues them |
+| Kafka (Redpanda in compose) | Traffic events for the consumer, keyed by tenant, and a dead-letter topic | Ready but degraded. Events wait in a bounded buffer, then the oldest are dropped and counted |
 
-- **Engine:** Redis (via `ioredis`)
-- **Use Case:** Distributed Rate Limiting. Uses Lua scripting to guarantee atomicity and prevent race conditions across horizontal instances. Follows a Fail-Open philosophy.
+Postgres has two connection pools: ten connections for the request path and two for analytics, so a heavy dashboard query cannot take the connections that authentication needs.
 
-## Reverse Proxy Layer
+## Inside the gateway
 
-- **Engine:** Native Web Standard `fetch` API.
-- **Payload Handling:** Zero-buffering `ReadableStream` piping.
-- **Telemetry:** Captures byte throughput, execution latency, and tenant context per request.
+- `app.ts` builds the application without binding a port, so tests call it directly. `server.ts` starts and stops everything.
+- `routes/` validates input and calls `services/`, which own the database queries. Every query filters on the tenant from the session or API key, never on one from the request.
+- `proxy/` forwards traffic and records it. `telemetry/` and `kafka/` hold the two buffers.
+- `lib/ssrf.ts` is the only way to call a URL that a tenant supplied.
+- `queue/` delivers webhooks, retries them and marks them dead.
 
----
+## Telemetry
 
-## Infrastructure Breakdown
+Each finished request goes to two independent bounded buffers. One is written in batches to `request_logs`, which every dashboard figure comes from. The other is published to Kafka for the consumer. Neither can slow a request, and either can fail without affecting the other. Records can be lost during a long outage, and a counter says how many, so this is not a basis for billing.
 
-### 1. Gateway & Runtime
+## Anomaly detection
 
-- **Framework:** **Hono**
-  - _Why:_ Built on standard Web Fetch APIs, making the routing layer highly portable, ultra-fast, and natively ready for Edge deployments.
-- **Runtime:** **Node.js**
-  - _Why:_ Provides a robust ecosystem for our initial build, while our framework choice ensures we aren't permanently locked into Node-specific APIs.
+The consumer scores request size, response size and latency with an Isolation Forest, and applies a range guard to values far beyond the training data. It commits a Kafka offset only after handling the message, so a crash repeats work instead of losing it, and the unique `(tenant_id, request_id)` makes repeats harmless. The model is trained on synthetic data. Its limits are in [`ai-service/README.md`](../ai-service/README.md).
 
-### 2. State & Persistence
+## Security boundaries
 
-- **Database:** **PostgreSQL**
-  - _Why:_ Offers the relational integrity required for managing complex multi-tenant B2B architectures, API key metadata, and routing rules.
-- **ORM:** **Drizzle ORM**
-  - _Why:_ Edge-compatible, lightweight, and uses a SQL-like syntax that prevents over-abstraction and N+1 query problems.
-- **Cache & Fast State:** **Redis**
-  - _Why:_ Essential for sub-millisecond data retrieval. Used exclusively for distributed state management, specifically atomicity in rate-limiting via Lua scripting.
+| Caller | Proves itself with | Can reach |
+| --- | --- | --- |
+| API client | `Authorization: Bearer` key, stored as a SHA-256 hash | `/gateway/*` for its own tenant |
+| Dashboard user | JWT in an HttpOnly, SameSite=strict cookie. Role and tenant are re-read from Postgres on each request | The dashboard API for their own tenant, by role |
+| Consumer | HMAC over the alert body, valid for five minutes | `/internal/alerts` only |
+| Prometheus | Bearer token | `/metrics` only |
 
-### 3. Asynchronous Processing
+Passwords are hashed with bcrypt. Webhook signing secrets are encrypted with AES-256-GCM, because the gateway has to read them back to sign.
 
-- **Streaming:** **Kafka**
-  - _Why:_ Acts as a high-throughput, fault-tolerant ingestion pipe for raw access logs and analytics streams without blocking the main HTTP thread.
-- **Queue / Workers:** **BullMQ**
-  - _Why:_ Handles heavy, delayed, or scheduled background jobs (e.g., sending webhooks, generating weekly security reports, and managing database rollups).
+## Observability
 
-  ## Background Workers
+Logs are structured JSON, and one request id and trace id follow a request through the gateway, the consumer, the alert and the webhook. `/metrics` serves Prometheus, and compose provisions a Grafana dashboard. OpenTelemetry export and Sentry are optional and off by default.
 
-- **Engine:** BullMQ (Redis-backed)
-- **Use Case:** Delivering external webhooks and processing heavy background tasks.
-- **Resilience:** Implements exponential backoff to protect third-party systems and ensure eventual consistency.
+## Deployment
 
-  ## Auditing & Event Streaming
+Each process has a multi-stage, non-root image with a health check. `docker-compose.yml` runs the whole system as a demo with public credentials, and is not a production configuration. There is no production one yet: see Phase 5 of the [plan](IMPROVEMENT_PLAN.md).
 
-- **Engine:** Kafka (Redpanda for local orchestration)
-- **Pattern:** Asynchronous "Fire and Forget" publishing from the critical proxy path.
-- **Partitioning:** Messages are keyed by `tenantId` to guarantee strict chronological ordering per customer.
+## Not supported
 
-### 4. Traffic Intelligence (AI)
-
-- **Inference Engine:** **ONNX Runtime**
-  - _Why:_ Allows us to run pre-trained machine learning models directly within our backend infrastructure with extreme performance.
-- **Anomaly Detection:** **Isolation Forest**
-  - _Why:_ An unsupervised learning algorithm optimized for isolating anomalies (malicious traffic, unusual endpoint access) from normal request patterns.
-
-  ## Traffic Intelligence (AI)
-
-- **Language:** Python
-- **Model:** Isolation Forest (`scikit-learn`)
-- **Architecture:** Unsupervised anomaly detection running as a decoupled microservice. Consumes telemetry from Kafka, ensuring inference overhead never impacts Gateway proxy latency.
-
-### 5. Security & Identity
-
-- **Authentication:** **JWT (JSON Web Tokens) & API Keys**
-  - _Why:_ JWTs are used for internal admin dashboard access, while cryptographically hashed API Keys are used for external tenant machine-to-machine routing.
-
-  ## Security & Identity
-
-- **API Keys:** Machine-to-machine authentication using 48-character high-entropy hex strings.
-- **Storage:** Keys are hashed via SHA-256 prior to database insertion. Raw keys are never stored.
-- **Context Injection:** The Hono router injects validated `tenantId` parameters into downstream request scopes via `c.set()`.
-
-### 6. Observability
-
-- **Tracing & Metrics:** **OpenTelemetry**
-  - _Why:_ Provides a vendor-agnostic standard for distributed tracing across the micro-architecture.
-- **Storage & Visualization:** **Prometheus & Grafana**
-  - _Why:_ Prometheus scrapes the system metrics, while Grafana provides real-time visual dashboards for Gateway health, rate-limit drops, and latency percentiles.
-
-  ## Observability
-
-- **Metrics Engine:** Prometheus (`prom-client`) exposing `/metrics`.
-- **Measurement Strategy:** Pull-model architecture capturing HTTP status codes, route throughput, and latency histograms to calculate P95/P99 percentiles.
-- **Load Testing:** `k6` utilized for concurrent virtual user simulation and bottleneck identification.
-
-### 7. Deployment & Tooling
-
-- **Monorepo Management:** **pnpm Workspaces**
-  - _Why:_ Enforces strict dependency resolution and optimizes disk space, crucial for managing multiple internal packages (core, UI, AI workers).
-- **Containerization:** **Docker**
-  - _Why:_ Ensures absolute environmental parity between local development and production.
-- **Hosting:** **Railway**
-  - _Why:_ Provides scalable, zero-downtime deployments for our Dockerized containers.
-- **Edge Network:** **Cloudflare**
-  - _Why:_ Acts as the absolute perimeter defense, caching, and DNS layer.
-
-## Deployment & DevOps
-
-- **Containerization:** Multi-stage Docker builds (Alpine Linux) ensuring small image sizes and stripped dev-dependencies.
-- **CI/CD:** GitHub Actions pipeline automating strict type-checking (`tsc --noEmit`), dependency caching, and build verification on all pushes.
-- **Methodology:** Fully adheres to the 12-Factor App methodology (Stateless, Configuration via Environment, Logs as Event Streams).
+WebSocket upgrades are not proxied. Response streams, including server-sent events, are passed through, but an upstream that sends nothing for `UPSTREAM_TIMEOUT_MS` (30 seconds by default) is cut off.

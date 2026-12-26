@@ -1,10 +1,153 @@
 # FluxGate improvement plan
 
-Goal: a project that can be defended line by line. Every claim in the README must be traceable to code, a test, or a reproducible run.
+This is the only roadmap. It says what is done, what is next, and what has not been verified.
+
+Goal: a product that can be run in production and defended line by line. Every claim must be traceable to code, a test, or a run someone can repeat.
 
 Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` not done yet, `[-]` deliberately not done (reason given).
 
-## Defects found during the audit that were not in the original brief
+## Where things stand
+
+An audit in December 2026 found a sound foundation, so this is hardening and targeted redesign, not a rewrite. Each phase ships as its own PR and leaves `main` deployable.
+
+| Phase | Goal | Status |
+| --- | --- | --- |
+| 0 | Trustworthy baseline: safe dependencies, correct error attribution, truthful docs | Done, see its limits below |
+| 1 | Security hardening | Next |
+| 2 | Resilience and performance | Not started |
+| 3 | Detection that earns trust | Not started |
+| 4 | Product and design | Not started |
+| 5 | Deployment readiness | Not started |
+
+## Findings, by priority
+
+| # | Finding | Evidence | Phase |
+|---|---|---|---|
+| **P0** | Vulnerable dependencies: 7 critical, 37 high. Many come from two unused packages (`@opentelemetry/auto-instrumentations-node`, `pg`) | *measured*, `pnpm audit`; not all are reachable here | 0 |
+| **P0** | Password hashing blocks the event loop: 20 concurrent logins stall **all proxying for 2.0 s** | *measured*; `bcryptjs` in `src/services/auth.service.ts` | 0 |
+| **P0** | Sessions cannot be revoked (24 h JWT; logout only clears the cookie). No password change; the admin who adds a member knows their password for good | `src/services/auth.service.ts`, `team.service.ts` | 1 |
+| **P0** | Every invalid API key reaches Postgres on a shared 10-connection pool: an unauthenticated DoS path | `src/middleware/auth.ts` | 1 |
+| **P1** | A client disconnect is recorded as a 502 and sent to Sentry, inflating tenants' error rates | *measured*; `src/proxy/handler.ts` | 0 |
+| **P1** | A Postgres failure during route lookup is reported as "upstream unreachable" | `src/proxy/handler.ts` | 0 |
+| **P1** | Hung (not refused) Redis adds up to ~1.75 s per request: no breaker, up to 7 sequential 250 ms timeouts | `src/redis/*`, contradicts ADR 0001 | 2 |
+| **P1** | An upstream can set the dashboard's session cookie, because both share an origin | `src/proxy/handler.ts` | 1 |
+| **P1** | Detection: a GET taking 300 ms to 14 s scores normal, about 1% of normal traffic is flagged, and status, route and rate are ignored. No precision or recall figures exist | *measured* | 3 |
+| **P1** | Consumer tops out near 99 msg/s; scoring in batches reached 43,000 msg/s | *measured* | 3 |
+| **P1** | No request explorer, although `request_logs` already holds the data | `frontend/`, `src/routes/analytics.ts` | 4 |
+| **P1** | Only the gateway image is published, with no migration step, production config, runbook or alert rules | `.github/workflows/deploy.yaml` | 5 |
+| **P2** | No security headers, per-account login throttle, audit log, key versioning or webhook secret rotation | `src/app.ts`, `throttle.ts`, `secretBox.ts` | 1 |
+| **P2** | Missing indexes on tenant and retention columns; webhook sweeper can starve stuck rows; one slow receiver can fill all 10 worker slots | `src/db/schema.ts`, `webhookWorker.ts` | 0, 2 |
+| **P2** | Four docs describe technology that does not exist (ONNX, Cloudflare, Better Auth); the Postman file calls removed endpoints | `docs/`, `fluxgate.postman_collection.json` | 0 |
+
+## Phase 0: Trustworthy baseline
+
+- [x] Removed two unused packages, `@opentelemetry/auto-instrumentations-node` and `pg`. Upgraded Next, Hono, `@hono/node-server`, Zod and Vitest, and the vulnerable packages under them. `pnpm audit` went from 112 advisories (7 critical, 37 high) to 5, all moderate. Two of those are in production dependencies, both under BullMQ
+- [x] Password hashing moved from `bcryptjs`, which runs on the event loop, to `@node-rs/bcrypt`, which runs on the thread pool. Existing hashes still verify, and a test checks that with hashes `bcryptjs` made
+- [x] A client that hangs up is recorded as 499. It was a 502, which raised the tenant's error rate and was sent to Sentry
+- [x] A database failure during route lookup answers 503 `ROUTING_UNAVAILABLE`. It was a 502 that blamed the upstream
+- [~] Migration `0003` adds five indexes for tenant lookups, cascades and retention. It uses plain `CREATE INDEX`, which blocks writes to a table while it builds. That is brief on small tables. On a large `webhook_deliveries`, create its two indexes by hand first, with `CONCURRENTLY` and the same names. The migration then skips them
+- [x] Browser test for deleting a route no longer races the request it checks
+- [x] `pnpm demo` no longer fails on a slow connection. pnpm checks every locked package against large registry metadata, which each image downloaded separately with a one minute limit. The images now share that download, and the limit is five minutes. The check itself stays on
+- [x] `Architecture.md` and `RequestLifecycle.md` rewritten from the code. `Project.md`, `ProjectRoadmap.md` and the outdated Postman collection removed
+
+**Acceptance, checked on 26 December 2026:**
+
+| Criterion | Result |
+| --- | --- |
+| `pnpm audit --prod` shows no critical or high | Met: 2 moderate, `semver` and `cron-parser`, both under BullMQ |
+| 20 concurrent logins stall the event loop under 50 ms | Met: 16 ms worst of 10 runs, from about 2,300 ms. Password checks only, on the laptop described in the README. The unit test allows 300 ms so that a busy CI machine does not fail it |
+| A disconnect is not a 5xx | Met: tested over a real socket |
+| A database failure is a 503 | Met: tested with a failing route lookup |
+| No document names an unused technology | Met. `Decisions.md` still mentions Cloudflare Workers, as a dated reason for choosing Hono |
+
+Each new test was also run with its fix removed, and failed. `pnpm demo` was run on a database from before this phase: the migration applied, and new traffic produced an anomaly and delivered webhooks.
+
+## Phase 1: Security hardening
+
+**Goal:** an admin can cut off access immediately, and strangers cannot cheaply exhaust the gateway.
+
+- [ ] **Sessions:** new `sessions` table, checked in the existing per-request query in `src/middleware/dashBoardAuth.ts`, so no extra round trip. Real logout, "sign out everywhere", session list. *Everyone signs in once more after this deploy.*
+- [ ] **Passwords:** change password (ends other sessions). Replace admin-set passwords with single-use, expiring invite and reset links the admin copies. No email service needed.
+- [ ] **Throttling:** short negative cache for unknown keys plus a per-IP limit on failed key attempts; per-account login throttle beside the per-IP one, reusing `src/middleware/throttle.ts`.
+- [ ] **Cookies and headers:** strip our cookie from upstream `Set-Cookie`; use `__Host-` in production; remove headers nominated by `Connection`; add CSP, HSTS, `nosniff`, frame and referrer policies to API and dashboard.
+- [ ] **Secrets:** key ids in `src/lib/secretBox.ts` so the encryption key can rotate; webhook secret rotation with an overlap window.
+- [ ] **Audit log:** append-only `audit_events` for keys, routes, limits, team, webhooks and sessions.
+- [ ] **Supply chain:** actions pinned by SHA, least-privilege `permissions`, Dependabot, CodeQL, audit gate, locked Python dependencies.
+
+**Accept when:** a revoked session or removed member fails on the next request; 1,000 requests using one bad key cause at most one database lookup per cache window, and random keys are throttled; an upstream cannot set or read the dashboard cookie; every admin mutation writes one audit row; new tables are covered in `tenant-isolation.test.ts`; `/security-review` leaves no high finding open.
+
+## Phase 2: Resilience and performance
+
+**Goal:** a slow dependency or tenant cannot degrade everyone else.
+
+- [ ] Close a cache race found in Phase 0: a lookup already in flight when a route is deleted or a key is revoked can write the old value back after the invalidation, so it lives until its TTL (300 s for routes, 60 s for keys).
+- [ ] Redis circuit breaker, plus a short in-process cache for keys and routes with pub/sub invalidation. Extend the pattern already in `src/services/rateLimitConfig.service.ts`. This also removes two Redis round trips per request.
+- [ ] Proxy through `undici.request` with compressed bodies passed through, keeping `guardedFetch`'s SSRF dispatcher.
+- [ ] Per-tenant upstream concurrency cap. Webhook fairness: per-endpoint cap and an ordered sweeper that skips rows already in backoff.
+- [ ] Retention in small batches behind an advisory lock; single-flight on analytics. Minute rollups **only if** the 7-day overview exceeds 500 ms p95 at 5 million rows.
+- [ ] Metrics separating upstream latency from gateway overhead, buckets up to 30 s, handlers for unhandled rejections, keep-alive longer than the load balancer's.
+- [ ] Key rotation grace period, key last-used time, optional per-key rate limits.
+
+**Accept when:** with Redis hung, added latency is under 300 ms on the first request and under 10 ms once the breaker opens; a revoked key stops working on all instances within 5 s even if pub/sub is lost; throughput beats the committed benchmark by at least 30%, or the result is reported with its profile; one slow receiver does not delay another tenant's webhooks.
+
+## Phase 3: Detection that earns trust
+
+**Goal:** catch real incidents, stay quiet otherwise, and prove both with numbers.
+
+- [ ] **Evaluate first:** extend `ai-service/evaluate.py` and `synthetic.py` with labelled scenarios (error spike, latency regression, traffic surge, credential stuffing, payload outlier). Record today's precision, recall and alerts per 10,000 normal requests.
+- [ ] **Window detectors:** per tenant and route, on error rate, latency and volume, against a robust baseline (median and MAD) with a minimum sample size. Events already carry status and route, and Kafka is keyed by tenant, so the producer does not change.
+- [ ] **Forest becomes a supporting signal** with a stricter threshold; the range guard stays.
+- [ ] **Incidents:** group related alerts by tenant, route and signal, with cooldown and auto-resolve. One webhook on open and one on resolve instead of one per request.
+- [ ] **Throughput:** poll, score and commit in batches; warm up SHAP at start; rebuild windows by replaying recent offsets with alerts muted.
+- [ ] Consumer metrics: lag, throughput, alert failures, detector counts.
+- [ ] Contract: change `alertSchema` in `src/routes/internal.ts` and `ai-service/alerts.py` together; new fields optional so either side can deploy first. Add an ADR that supersedes 0003.
+
+**Accept when:** on held-out scenarios, recall is at least 0.9 and precision at least 0.8 per incident; normal traffic yields at most 1 incident per 100,000 requests; at least 2,000 msg/s on one consumer; a restart mid-incident neither duplicates nor loses it. Results stay labelled synthetic, because no real traffic exists to test on.
+
+## Phase 4: Product and design
+
+**Goal:** a dashboard that answers "is it healthy, what broke, what do I do?" and looks like FluxGate.
+
+**Direction: evolve, not replace.** The structure, tokens and accessibility are sound, but the look is interchangeable with other tools. Keep Geist, the ink-coloured primary buttons and the gate mark. Build a signature from that mark: a traffic "flow" line that shows real passed, limited and failed volume, used in Overview, incidents and the landing page.
+
+- [ ] Write `PRODUCT.md` and `DESIGN.md` through `impeccable`, then read its craft floor before any UI edit.
+- [ ] **Overview:** lead with a health statement and one dominant traffic chart with incident markers; compact metrics with change against the previous period instead of five equal tiles.
+- [ ] **Requests (new):** filter by route, status, key, latency and time; cursor pagination; detail panel; shareable URLs. Reuses the existing `request_logs` pagination approach from anomalies.
+- [ ] **Anomalies:** incident timeline with plain-language cause, baseline against observed, affected requests, and model details collapsed. Label and URL stay the same.
+- [ ] **Also:** activity (audit log), account and sessions, command palette, open-incident count in the nav, and a persistent setup checklist that builds on the existing no-traffic guide.
+- [ ] **Motion:** 150 to 250 ms, only for state changes, with a real reduced-motion alternative.
+- [ ] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`.
+
+**Accept when:** in the demo, a new user goes from sign-up to first proxied request without docs, and an operator gets from overview to a failing request in three clicks; no serious axe violations on any page in either theme; no overflow at 360 px; touch targets at least 44 px on phones; landing LCP under 2.5 s and CLS under 0.1.
+
+## Phase 5: Deployment readiness
+
+**Goal:** someone else can deploy, observe, upgrade and recover it.
+
+- [ ] Build, scan and publish all three images by digest with SBOM and provenance; deploy only after every test job passes; run migrations as a separate step before rollout.
+- [ ] Production compose reference with TLS proxy, mounted secrets and resource limits. Provider-neutral, since no host is chosen.
+- [ ] Runtime API URL for the dashboard, so one image moves between environments.
+- [ ] Prometheus alert rules for error rate, fail-open, consumer lag, webhook backlog and dropped telemetry, each linked to a runbook entry.
+- [ ] Runbook: deploy, rollback, key rotation, backup and a **rehearsed** restore.
+- [ ] Type-check and lint backend tests; add tests for multiple instances, hung Redis, aborts and key floods.
+- [ ] Refresh benchmarks, screenshots, README, OpenAPI and `CLAUDE.md`; add `SECURITY.md`.
+
+**Accept when:** a clean machine reaches a working TLS deployment using only the docs; rollback and restore have been carried out and timed; each alert has been triggered once on purpose.
+
+## Not doing
+
+Microservices or Kubernetes, replacing Kafka or Hono, deep learning, billing, SSO, email delivery, WebSocket proxying (documented as unsupported), or a component library swap. None fixes a problem found here. `kafkajs` is unmaintained but working, so it is tracked, not replaced.
+
+## Not verified
+
+- Multi-instance load: the benchmark runs one gateway process
+- Neon: migrations have not been applied to the real database, which was set up with `db:push`, so the first migration may conflict
+
+## History: the first improvement round
+
+Finished in November 2026. Kept because it records why the code is the way it is. File names are from that time.
+
+### Defects found during the audit that were not in the original brief
 
 | Defect | Location | Impact |
 | --- | --- | --- |
@@ -29,7 +172,7 @@ Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` 
 | Model trained on synthetic traffic where every request has about 500 request bytes | `train.py` | Every real GET (0 bytes) looks anomalous |
 | Consumer auto-commits offsets and has no DLQ topic | `consumer.py` | README claims of at-least-once and DLQ were false |
 
-## Phase 1: security and correctness
+### Phase 1: security and correctness
 
 - [x] `POST /internal/alerts` requires an HMAC signature
 - [x] `POST /keys` derives tenant from the session only
@@ -43,16 +186,16 @@ Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` 
 - [x] Kafka optional at startup, degraded health
 - [x] Proxy defects from the table above
 
-## Phase 2: real features
+### Phase 2: real features
 
 - [x] Per-tenant rate-limit config (Postgres, Redis cache, admin API and UI)
 - [x] Real analytics from `request_logs` (batched writes, retention job)
 - [x] Persisted anomalies with score and SHAP attribution, shown in the dashboard
 - [x] AI service: env config, reconnects, JSON logs, `/health`, versioned models, documented data
 - [x] `/health/live`, `/health/ready`
-- [~] Graceful shutdown: implemented, but its test skips on Windows and has not run yet (CI on Linux will be the first run)
+- [~] Graceful shutdown: implemented. Its test skips on Windows and runs in CI on Linux
 
-## Phase 3: tests
+### Phase 3: tests
 
 - [x] Lua scripts tested against real Redis; Lua reimplementation mock deleted
 - [x] Real pipeline e2e test: gateway, Kafka, consumer, alert, webhook
@@ -60,7 +203,7 @@ Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` 
 - [x] Load runner fails loudly; end-to-end section uses real HTTP with auth, rate limit, proxy
 - [x] Coverage in CI with thresholds on gateway core
 
-## Phase 4: observability and ops
+### Phase 4: observability and ops
 
 - [x] One request id and trace id in the logs of the gateway, consumer, alert handling and webhook worker, and sent to the upstream as headers. Generated even with OpenTelemetry off, and asserted by the pipeline e2e test. Inbound `traceparent` is honoured only from a trusted proxy and on `/internal/alerts`
 - [x] Prometheus metrics; the webhook queue depth gauge existed but was never set, and is now polled. Grafana dashboard provisioned by compose
@@ -72,7 +215,7 @@ Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` 
 - [~] The queue depth gauge keeps its last value during a Redis outage
 - [~] The consumer commits per message: about 130 messages/s in one informal reading in the demo stack, well under the gateway's measured throughput, so sustained peak traffic builds Kafka lag rather than losing data
 
-## Phase 5: UI
+### Phase 5: UI
 
 - [x] Design tokens, light/dark, component set
 - [x] Pages: login/signup, overview, routes, keys, rate limits, anomalies, webhooks, team
@@ -80,20 +223,14 @@ Status key: `[x]` done and verified, `[~]` done with a stated limitation, `[ ]` 
 - [~] Tested with mocked responses: the stale-data banner and the `/auth/me` failure state. Not measured: layout shift. "Mobile" means a 390 px viewport in desktop Chromium
 - [-] CSP headers, a signed-out visitor's brief view of the empty shell, and losing a one-time secret if a session expires while its dialog is open: left as known limitations, as they are not worth the complexity for a demo-scale dashboard
 
-## Phase 6: docs
+### Phase 6: docs
 
 - [x] README rewrite with real benchmarks, methodology, screenshots
 - [x] OpenAPI spec with a drift test, ADRs, CLAUDE.md gotchas updated
 - [x] Interview talking points, resume bullets
 - [-] GIF of the dashboard: the brief allowed screenshots or a GIF, and screenshots stay accurate with less effort
 
-## Not verified
-
-- GitHub Actions has never run these workflows, including the graceful shutdown test, which skips on Windows, and the CI demo job
-- Multi-instance load: the benchmark runs one gateway process
-- Neon: migrations have not been applied to the real database, which was set up with `db:push`, so the first migration may conflict
-
-## Design decisions fixed up front
+### Design decisions fixed up front
 
 - **Analytics store:** raw `request_logs` in Postgres, written by a bounded in-process batcher, with a retention job. Simplest honest option; analytics do not depend on Kafka. Percentiles use `percentile_cont`.
 - **Alert idempotency:** `anomalies` has a unique `(tenant_id, request_id)`, so Kafka redelivery creates no duplicate alert.

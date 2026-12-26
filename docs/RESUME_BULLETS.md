@@ -26,6 +26,6 @@ Each of these is implemented and can be checked. Pick three or four. Throughput 
 
 ## Before you use these
 
-- GitHub Actions has not run these workflows yet. Do not claim passing CI until it has.
+- CI has passed on GitHub Actions, including the Docker demo and the graceful shutdown test. Check that the latest run on `main` is green before claiming it.
 - Do not quote user numbers, uptime or production use: this has only run locally.
 - This was built with heavy AI assistance. Decide how you will describe that, and be able to explain each part without notes: `docs/INTERVIEW_TALKING_POINTS.md` is a place to start.

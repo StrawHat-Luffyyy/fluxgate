@@ -135,7 +135,7 @@ The reasoning is in `docs/adr/`.
 
 ## API
 
-[`docs/openapi.json`](docs/openapi.json) is the OpenAPI 3.1 spec, and a test fails if it drifts from the routes in the code.
+[`docs/openapi.json`](docs/openapi.json) is the OpenAPI 3.1 spec, and a test fails if it drifts from the routes in the code. To try the API in Postman, Insomnia or Bruno, import that file.
 
 ## Configuration
 
@@ -194,4 +194,6 @@ pnpm --filter frontend dev --port 3001
 
 Integration and e2e tests refuse any database that is not local and named `*_test`.
 
-**Not yet verified:** GitHub Actions has not run these workflows, and they will first run when this branch is pushed. That includes the graceful shutdown test, which skips on Windows, and the CI demo job.
+GitHub Actions runs all of these except the benchmarks on every pull request, plus the full Docker demo. The graceful shutdown test skips on Windows, so CI on Linux is where it runs.
+
+**Not yet verified:** several gateway instances under load, and the migrations against a hosted database. [`docs/IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md) lists what is planned and what has not been checked.
