@@ -9,14 +9,18 @@ COPY frontend/package.json ./frontend/package.json
 
 # --- Build with dev dependencies ---
 FROM base AS builder
-RUN pnpm install --frozen-lockfile --filter .
+# pnpm checks every locked package against its registry metadata, which is large. The
+# cache lets this image and the dashboard's download it once between them.
+RUN --mount=type=cache,target=/root/.cache/pnpm,sharing=locked \
+  pnpm install --frozen-lockfile --filter .
 COPY tsconfig.json ./
 COPY src ./src
 RUN pnpm run build
 
 # --- Runtime dependencies only ---
 FROM base AS prod-deps
-RUN pnpm install --frozen-lockfile --filter . --prod
+RUN --mount=type=cache,target=/root/.cache/pnpm,sharing=locked \
+  pnpm install --frozen-lockfile --filter . --prod
 
 # --- Runtime ---
 FROM node:22-alpine AS runner
