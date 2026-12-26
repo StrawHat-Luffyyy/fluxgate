@@ -34,7 +34,7 @@ export const apiKeys = pgTable("api_keys", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
-});
+}, (table) => [index("api_keys_tenant_idx").on(table.tenantId)]);
 
 export const gatewayRoutes = pgTable(
   "gateway_routes",
@@ -63,7 +63,7 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   role: roleEnum("role").notNull().default("viewer"),
-});
+}, (table) => [index("users_tenant_idx").on(table.tenantId)]);
 
 export const webhookEndpoints = pgTable(
   "webhook_endpoints",
@@ -111,6 +111,10 @@ export const webhookDeliveries = pgTable(
   (table) => [
     index("webhook_deliveries_tenant_created_idx").on(table.tenantId, table.createdAt),
     index("webhook_deliveries_status_updated_idx").on(table.status, table.updatedAt),
+    // Without it, deleting an endpoint scans the whole table to cascade.
+    index("webhook_deliveries_endpoint_idx").on(table.endpointId),
+    // For retention, which deletes by age across tenants.
+    index("webhook_deliveries_created_idx").on(table.createdAt),
   ],
 );
 
@@ -188,5 +192,7 @@ export const anomalies = pgTable(
     // Kafka delivery is at-least-once: this is what makes alerts idempotent.
     uniqueIndex("anomalies_tenant_request_idx").on(table.tenantId, table.requestId),
     index("anomalies_tenant_detected_idx").on(table.tenantId, table.detectedAt),
+    // For retention, which deletes by age across tenants.
+    index("anomalies_detected_idx").on(table.detectedAt),
   ],
 );
