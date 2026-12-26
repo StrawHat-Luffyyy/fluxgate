@@ -41,12 +41,12 @@ adminRouter.get("/rate-limit", requiredRole("viewer"), async (c) => {
 
 adminRouter.put("/rate-limit", requiredRole("admin"), async (c) => {
   const config = await parseBody(c, rateLimitSchema);
-  return c.json({ config: await saveRateLimitConfig(c.get("tenantId"), config) });
+  return c.json({ config: await saveRateLimitConfig(c.get("actor"), config) });
 });
 
 adminRouter.post("/routes", requiredRole("admin"), async (c) => {
   const input = await parseBody(c, z.object({ pathPrefix, targetUrl }));
-  const route = await createGatewayRoute({ tenantId: c.get("tenantId"), ...input });
+  const route = await createGatewayRoute(c.get("actor"), input);
   return c.json({ success: true, route }, 201);
 });
 
@@ -61,7 +61,7 @@ adminRouter.patch("/routes/:id", requiredRole("admin"), async (c) => {
     z.object({ pathPrefix: pathPrefix.optional(), targetUrl: targetUrl.optional() }),
   );
   const route = await updateGatewayRoute(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "Route"),
     changes,
   );
@@ -69,7 +69,7 @@ adminRouter.patch("/routes/:id", requiredRole("admin"), async (c) => {
 });
 
 adminRouter.delete("/routes/:id", requiredRole("admin"), async (c) => {
-  await deleteGatewayRoute(c.get("tenantId"), parseId(c.req.param("id"), "Route"));
+  await deleteGatewayRoute(c.get("actor"), parseId(c.req.param("id"), "Route"));
   return c.body(null, 204);
 });
 

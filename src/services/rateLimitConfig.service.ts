@@ -4,6 +4,7 @@ import { rateLimitConfigs } from "../db/schema.js";
 import { createChildLogger } from "../lib/logger.js";
 import { DEFAULT_RATE_LIMIT, type RateLimitConfig } from "../middleware/rateLimiter.js";
 import { cacheDel, cacheGet, cacheSet } from "../redis/cache.js";
+import { recordAudit, type Actor } from "./audit.service.js";
 
 const log = createChildLogger("rate-limit-config");
 
@@ -59,14 +60,18 @@ export const resolveRateLimitConfig = async (tenantId: string): Promise<RateLimi
 
 export const getRateLimitConfig = (tenantId: string) => readFromDb(tenantId);
 
-export const saveRateLimitConfig = async (tenantId: string, config: RateLimitConfig) => {
-  await db
-    .insert(rateLimitConfigs)
-    .values({ tenantId, ...config })
-    .onConflictDoUpdate({
-      target: rateLimitConfigs.tenantId,
-      set: { ...config, updatedAt: new Date() },
-    });
+export const saveRateLimitConfig = async (actor: Actor, config: RateLimitConfig) => {
+  const { tenantId } = actor;
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(rateLimitConfigs)
+      .values({ tenantId, ...config })
+      .onConflictDoUpdate({
+        target: rateLimitConfigs.tenantId,
+        set: { ...config, updatedAt: new Date() },
+      });
+    await recordAudit(tx, actor, "rate_limit.updated", null, { ...config });
+  });
   local.delete(tenantId);
   await cacheDel(cacheKey(tenantId));
   log.info({ tenantId, strategy: config.strategy, capacity: config.capacity }, "Rate limit updated");

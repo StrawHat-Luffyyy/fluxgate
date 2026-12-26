@@ -4,6 +4,7 @@ import { anomalies, tenants } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
 import { createChildLogger } from "../lib/logger.js";
 import { anomaliesRecorded } from "../monitoring/metrics.js";
+import { recordAudit, type Actor } from "./audit.service.js";
 import { createDeliveries, enqueueDeliveries } from "./webhook.service.js";
 
 const log = createChildLogger("anomaly-service");
@@ -105,16 +106,14 @@ export async function listAnomalies(
     .limit(options.limit);
 }
 
-export async function updateAnomalyStatus(
-  tenantId: string,
-  anomalyId: string,
-  status: AnomalyStatus,
-) {
-  const [anomaly] = await db
-    .update(anomalies)
-    .set({ status, updatedAt: new Date() })
-    .where(and(eq(anomalies.id, anomalyId), eq(anomalies.tenantId, tenantId)))
-    .returning();
-  if (!anomaly) throw AppError.notFound("Anomaly not found");
-  return anomaly;
-}
+export const updateAnomalyStatus = (actor: Actor, anomalyId: string, status: AnomalyStatus) =>
+  db.transaction(async (tx) => {
+    const [anomaly] = await tx
+      .update(anomalies)
+      .set({ status, updatedAt: new Date() })
+      .where(and(eq(anomalies.id, anomalyId), eq(anomalies.tenantId, actor.tenantId)))
+      .returning();
+    if (!anomaly) throw AppError.notFound("Anomaly not found");
+    await recordAudit(tx, actor, "anomaly.status_changed", anomalyId, { status });
+    return anomaly;
+  });

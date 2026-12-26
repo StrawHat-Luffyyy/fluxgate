@@ -17,6 +17,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_DAYS = 7;
 export const ANOMALY_RETENTION_DAYS = 90;
 export const DELIVERY_RETENTION_DAYS = 30;
+export const AUDIT_RETENTION_DAYS = 365;
 
 let buffer: RequestFeatures[] = [];
 let flushTimer: NodeJS.Timeout | undefined;
@@ -155,6 +156,25 @@ export const runRetention = async (now = Date.now()) => {
     delete from webhook_deliveries where id in (
       select id from webhook_deliveries
       where created_at < ${deliveriesBefore}::timestamptz limit ${RETENTION_BATCH}
+    )
+  `);
+  const auditBefore = new Date(now - AUDIT_RETENTION_DAYS * DAY_MS).toISOString();
+  await deleteInBatches(sql`
+    delete from audit_events where id in (
+      select id from audit_events
+      where created_at < ${auditBefore}::timestamptz limit ${RETENTION_BATCH}
+    )
+  `);
+  // Both are refused once expired, so this only keeps the tables small.
+  const expired = new Date(now).toISOString();
+  await deleteInBatches(sql`
+    delete from sessions where id in (
+      select id from sessions where expires_at < ${expired}::timestamptz limit ${RETENTION_BATCH}
+    )
+  `);
+  await deleteInBatches(sql`
+    delete from account_links where id in (
+      select id from account_links where expires_at < ${expired}::timestamptz limit ${RETENTION_BATCH}
     )
   `);
 };

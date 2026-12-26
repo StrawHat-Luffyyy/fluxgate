@@ -1,21 +1,41 @@
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { getCookie } from "hono/cookie";
-import { verify } from "hono/jwt";
-import { eq } from "drizzle-orm";
-import { env } from "../config/env.js";
-import { users } from "../db/schema.js";
-import { db } from "../db/index.js";
+import { cookieSecure } from "../config/env.js";
+import { clientIpOf } from "../lib/clientIp.js";
+import type { Actor } from "../services/audit.service.js";
+import {
+  findSession,
+  sessionIdFrom,
+  touchSession,
+  type Device,
+} from "../services/session.service.js";
 
 export type DashboardEnv = {
   Variables: {
     tenantId: string;
     userId: string;
     userRole: "admin" | "viewer";
+    sessionId: string;
+    actor: Actor;
     requestId: string;
   };
 };
 
-export const SESSION_COOKIE = "Fluxgate_session";
+const PLAIN_COOKIE = "Fluxgate_session";
+const HOST_COOKIE = `__Host-${PLAIN_COOKIE}`;
+
+// Browsers accept a __Host- cookie only from this exact host over HTTPS, so another
+// subdomain cannot plant one. It needs Secure, which local HTTP does not have.
+export const SESSION_COOKIE = cookieSecure ? HOST_COOKIE : PLAIN_COOKIE;
+
+/** Every name the session may have, for keeping it away from upstreams. */
+export const SESSION_COOKIE_NAMES: readonly string[] = [PLAIN_COOKIE, HOST_COOKIE];
+
+export const deviceOf = (c: Context): Device => {
+  const ip = clientIpOf(c);
+  return { ip: ip === "unknown" ? null : ip, userAgent: c.req.header("user-agent") ?? null };
+};
 
 export const dashBoardAuth = createMiddleware<DashboardEnv>(async (c, next) => {
   const token = getCookie(c, SESSION_COOKIE);
@@ -23,33 +43,26 @@ export const dashBoardAuth = createMiddleware<DashboardEnv>(async (c, next) => {
     return c.json({ error: "Unauthorized", message: "No active session" }, 401);
   }
 
-  let userId: string;
-  try {
-    const payload = await verify(token, env.JWT_SECRET, { alg: "HS256" });
-    userId = payload.userId as string;
-  } catch {
+  const id = await sessionIdFrom(token);
+  const session = id ? await findSession(id) : undefined;
+  if (!id || !session) {
     return c.json(
       { error: "Unauthorized", message: "Invalid or expired session" },
       401,
     );
   }
 
-  // Role and tenant come from the database rather than the token, so a demotion
-  // or removal applies on the next request instead of when the token expires.
-  const [user] = await db
-    .select({ role: users.role, tenantId: users.tenantId })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  if (!user) {
-    return c.json(
-      { error: "Unauthorized", message: "User no longer exists" },
-      401,
-    );
-  }
-
-  c.set("tenantId", user.tenantId);
-  c.set("userId", userId);
-  c.set("userRole", user.role);
+  c.set("tenantId", session.tenantId);
+  c.set("userId", session.userId);
+  c.set("userRole", session.role);
+  c.set("sessionId", id);
+  c.set("actor", {
+    tenantId: session.tenantId,
+    userId: session.userId,
+    email: session.email,
+    ip: deviceOf(c).ip,
+    requestId: c.get("requestId"),
+  });
+  touchSession(id, session.lastSeenAt);
   await next();
 });

@@ -9,6 +9,7 @@ import {
   listDeliveries,
   listEndpoints,
   retryDelivery,
+  rotateSecret,
   sendTestEvent,
   updateEndpoint,
 } from "../services/webhook.service.js";
@@ -24,7 +25,7 @@ webhooksRouter.get("/", requiredRole("viewer"), async (c) => {
 
 webhooksRouter.post("/", requiredRole("admin"), async (c) => {
   const input = await parseBody(c, z.object({ url }));
-  const { endpoint, secret } = await createEndpoint(c.get("tenantId"), input.url);
+  const { endpoint, secret } = await createEndpoint(c.get("actor"), input.url);
   return c.json(
     {
       endpoint,
@@ -41,7 +42,7 @@ webhooksRouter.get("/deliveries", requiredRole("viewer"), async (c) => {
 
 webhooksRouter.post("/deliveries/:id/retry", requiredRole("admin"), async (c) => {
   const delivery = await retryDelivery(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "Delivery"),
   );
   return c.json({ delivery }, 202);
@@ -53,7 +54,7 @@ webhooksRouter.patch("/:id", requiredRole("admin"), async (c) => {
     z.object({ url: url.optional(), enabled: z.boolean().optional() }),
   );
   const endpoint = await updateEndpoint(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "Webhook endpoint"),
     changes,
   );
@@ -61,13 +62,25 @@ webhooksRouter.patch("/:id", requiredRole("admin"), async (c) => {
 });
 
 webhooksRouter.delete("/:id", requiredRole("admin"), async (c) => {
-  await deleteEndpoint(c.get("tenantId"), parseId(c.req.param("id"), "Webhook endpoint"));
+  await deleteEndpoint(c.get("actor"), parseId(c.req.param("id"), "Webhook endpoint"));
   return c.body(null, 204);
+});
+
+webhooksRouter.post("/:id/rotate-secret", requiredRole("admin"), async (c) => {
+  const { endpoint, secret } = await rotateSecret(
+    c.get("actor"),
+    parseId(c.req.param("id"), "Webhook endpoint"),
+  );
+  return c.json({
+    endpoint,
+    secret,
+    message: "Store this signing secret securely, it will only be shown once.",
+  });
 });
 
 webhooksRouter.post("/:id/test", requiredRole("admin"), async (c) => {
   const delivery = await sendTestEvent(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "Webhook endpoint"),
   );
   return c.json({ delivery }, 202);

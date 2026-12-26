@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
     "db:migrate": "tsx src/db/migrate.ts",
+    "secrets:reencrypt": "tsx src/db/reencryptSecrets.ts",
     "demo": "docker compose --profile full up -d --build --wait",
     "demo:reset": "docker compose --profile full run --rm seed node dist/demo/seed.js --reset",
     "demo:down": "docker compose --profile full down"

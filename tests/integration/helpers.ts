@@ -28,14 +28,20 @@ export interface Session {
   request: (method: string, path: string, body?: unknown) => Promise<Response>;
 }
 
-const sessionFrom = async (email: string, password: string) => {
-  const login = await app.request("/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  if (login.status !== 200) throw new Error(`Login failed: ${login.status}`);
-  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+/** A request without a session, from an address of the test's choice. */
+export const post = (path: string, body?: unknown, ip?: string) =>
+  app.request(
+    path,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    ip ? { incoming: { socket: { remoteAddress: ip } } } : undefined,
+  );
+
+const signedIn = (res: Response) => {
+  const cookie = res.headers.get("set-cookie")!.split(";")[0];
   const request = (method: string, path: string, body?: unknown) =>
     app.request(path, {
       method,
@@ -43,6 +49,13 @@ const sessionFrom = async (email: string, password: string) => {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   return { cookie, request };
+};
+
+/** Another session for an existing account, as from a second browser. */
+export const signIn = async (email: string, password = PASSWORD) => {
+  const login = await post("/auth/login", { email, password });
+  if (login.status !== 200) throw new Error(`Login failed: ${login.status}`);
+  return signedIn(login);
 };
 
 let counter = 0;
@@ -58,24 +71,29 @@ export const createTenant = async (name = "Acme"): Promise<Session> => {
   });
   if (signup.status !== 201) throw new Error(`Signup failed: ${signup.status}`);
   const { user } = (await signup.json()) as { user: { id: string; tenantId: string } };
-  const { cookie, request } = await sessionFrom(email, PASSWORD);
+  const { cookie, request } = await signIn(email);
   return { tenantId: user.tenantId, userId: user.id, email, cookie, request };
 };
 
-/** Adds a viewer to the admin's tenant and signs them in. */
-export const createViewer = async (admin: Session): Promise<Session> => {
-  counter += 1;
-  const email = `viewer-${counter}-${Date.now()}@example.com`;
-  const created = await admin.request("POST", "/team", {
-    email,
-    password: PASSWORD,
-    role: "viewer",
-  });
-  if (created.status !== 201) throw new Error(`Add viewer failed: ${created.status}`);
-  const { member } = (await created.json()) as { member: { id: string } };
-  const { cookie, request } = await sessionFrom(email, PASSWORD);
-  return { tenantId: admin.tenantId, userId: member.id, email, cookie, request };
+export const invite = async (admin: Session, email: string, role = "viewer") => {
+  const res = await admin.request("POST", "/team/invites", { email, role });
+  if (res.status !== 201) throw new Error(`Invite failed: ${res.status}`);
+  return (await res.json()) as { invite: { id: string }; token: string };
 };
+
+/** Invites someone to the admin's tenant and accepts as them, which signs them in. */
+export const createMember = async (admin: Session, role: string): Promise<Session> => {
+  counter += 1;
+  const email = `${role}-${counter}-${Date.now()}@example.com`;
+  const { token } = await invite(admin, email, role);
+  const accepted = await post("/auth/link/accept", { token, password: PASSWORD });
+  if (accepted.status !== 200) throw new Error(`Accepting failed: ${accepted.status}`);
+  const { cookie, request } = signedIn(accepted);
+  const { user } = (await (await request("GET", "/auth/me")).json()) as { user: { id: string } };
+  return { tenantId: admin.tenantId, userId: user.id, email, cookie, request };
+};
+
+export const createViewer = (admin: Session) => createMember(admin, "viewer");
 
 export const createApiKey = async (admin: Session): Promise<{ id: string; rawKey: string }> => {
   const res = await admin.request("POST", "/keys", { name: "test" });
