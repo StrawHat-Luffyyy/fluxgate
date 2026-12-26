@@ -6,7 +6,9 @@ RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY frontend/package.json ./frontend/package.json
-RUN pnpm install --frozen-lockfile --filter frontend
+# Shares the gateway image's metadata cache: see the Dockerfile in the root.
+RUN --mount=type=cache,target=/root/.cache/pnpm,sharing=locked \
+  pnpm install --frozen-lockfile --filter frontend
 
 COPY frontend ./frontend
 # Inlined into the browser bundle at build time, so it cannot be set at run time.

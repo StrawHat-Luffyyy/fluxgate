@@ -1,0 +1,62 @@
+# Architecture
+
+What runs, what each part owns, and what happens when a part fails. Reasons for the larger choices are in [`adr/`](adr/). The path of a single request is in [RequestLifecycle.md](RequestLifecycle.md).
+
+## Processes
+
+| Process | Code | Job |
+| --- | --- | --- |
+| Gateway | `src/` | Proxies tenant traffic, serves the dashboard API, receives alerts and delivers webhooks. One Node process using Hono |
+| Dashboard | `frontend/` | Next.js app that calls the dashboard API from the browser. Holds no secrets and has no server-side data access |
+| Consumer | `ai-service/` | Python process that reads traffic events from Kafka, scores them and posts alerts to the gateway |
+
+They share data only through Kafka, the signed `/internal/alerts` endpoint and the HTTP API. The consumer has no access to Postgres or Redis.
+
+## Stores
+
+| Store | Holds | If it is down |
+| --- | --- | --- |
+| Postgres (Drizzle, `postgres.js`) | Tenants, users, hashed API keys, routes, rate limit settings, request logs, anomalies, webhook endpoints and deliveries | Not ready (503). Keys and routes already cached in Redis keep working until they expire; everything else fails closed |
+| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and settings, the login throttle, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting. Webhooks wait in Postgres until the sweeper re-queues them |
+| Kafka (Redpanda in compose) | Traffic events for the consumer, keyed by tenant, and a dead-letter topic | Ready but degraded. Events wait in a bounded buffer, then the oldest are dropped and counted |
+
+Postgres has two connection pools: ten connections for the request path and two for analytics, so a heavy dashboard query cannot take the connections that authentication needs.
+
+## Inside the gateway
+
+- `app.ts` builds the application without binding a port, so tests call it directly. `server.ts` starts and stops everything.
+- `routes/` validates input and calls `services/`, which own the database queries. Every query filters on the tenant from the session or API key, never on one from the request.
+- `proxy/` forwards traffic and records it. `telemetry/` and `kafka/` hold the two buffers.
+- `lib/ssrf.ts` is the only way to call a URL that a tenant supplied.
+- `queue/` delivers webhooks, retries them and marks them dead.
+
+## Telemetry
+
+Each finished request goes to two independent bounded buffers. One is written in batches to `request_logs`, which every dashboard figure comes from. The other is published to Kafka for the consumer. Neither can slow a request, and either can fail without affecting the other. Records can be lost during a long outage, and a counter says how many, so this is not a basis for billing.
+
+## Anomaly detection
+
+The consumer scores request size, response size and latency with an Isolation Forest, and applies a range guard to values far beyond the training data. It commits a Kafka offset only after handling the message, so a crash repeats work instead of losing it, and the unique `(tenant_id, request_id)` makes repeats harmless. The model is trained on synthetic data. Its limits are in [`ai-service/README.md`](../ai-service/README.md).
+
+## Security boundaries
+
+| Caller | Proves itself with | Can reach |
+| --- | --- | --- |
+| API client | `Authorization: Bearer` key, stored as a SHA-256 hash | `/gateway/*` for its own tenant |
+| Dashboard user | JWT in an HttpOnly, SameSite=strict cookie. Role and tenant are re-read from Postgres on each request | The dashboard API for their own tenant, by role |
+| Consumer | HMAC over the alert body, valid for five minutes | `/internal/alerts` only |
+| Prometheus | Bearer token | `/metrics` only |
+
+Passwords are hashed with bcrypt. Webhook signing secrets are encrypted with AES-256-GCM, because the gateway has to read them back to sign.
+
+## Observability
+
+Logs are structured JSON, and one request id and trace id follow a request through the gateway, the consumer, the alert and the webhook. `/metrics` serves Prometheus, and compose provisions a Grafana dashboard. OpenTelemetry export and Sentry are optional and off by default.
+
+## Deployment
+
+Each process has a multi-stage, non-root image with a health check. `docker-compose.yml` runs the whole system as a demo with public credentials, and is not a production configuration. There is no production one yet: see Phase 5 of the [plan](IMPROVEMENT_PLAN.md).
+
+## Not supported
+
+WebSocket upgrades are not proxied. Response streams, including server-sent events, are passed through, but an upstream that sends nothing for `UPSTREAM_TIMEOUT_MS` (30 seconds by default) is cut off.

@@ -16,6 +16,7 @@ import { countingStream } from "./countingStream.js";
 import { buildUpstreamUrl, remainingPathOf, routePrefixOf } from "./path.js";
 
 const ROUTE_CACHE_TTL_SECONDS = 300;
+const CLIENT_CLOSED_REQUEST = 499;
 export const routeCacheKey = (tenantId: string, pathPrefix: string) =>
   `fluxgate:route:${tenantId}:${pathPrefix}`;
 
@@ -37,16 +38,24 @@ const resolveTarget = async (tenantId: string, pathPrefix: string): Promise<stri
   const cached = await cacheGet(cacheKey);
   if (cached) return cached;
 
-  const [route] = await db
-    .select({ targetUrl: gatewayRoutes.targetUrl })
-    .from(gatewayRoutes)
-    .where(
-      and(
-        eq(gatewayRoutes.tenantId, tenantId),
-        eq(gatewayRoutes.pathPrefix, pathPrefix),
-      ),
-    )
-    .limit(1);
+  let route;
+  try {
+    [route] = await db
+      .select({ targetUrl: gatewayRoutes.targetUrl })
+      .from(gatewayRoutes)
+      .where(
+        and(
+          eq(gatewayRoutes.tenantId, tenantId),
+          eq(gatewayRoutes.pathPrefix, pathPrefix),
+        ),
+      )
+      .limit(1);
+  } catch (err) {
+    // Our own outage. Reported as a 502 it would send the tenant to debug an upstream
+    // that was never called.
+    captureException(err, { tenantId, pathPrefix });
+    throw AppError.serviceUnavailable("Routing is temporarily unavailable", "ROUTING_UNAVAILABLE");
+  }
   if (!route) return null;
 
   await cacheSet(cacheKey, route.targetUrl, ROUTE_CACHE_TTL_SECONDS);
@@ -180,6 +189,15 @@ export const proxyHandler = async (c: Context<Env>) => {
       });
     } catch (err) {
       if (err instanceof AppError) throw err;
+
+      // The client went away, which is nobody's failure: not a 5xx in the tenant's error
+      // rate, and not an exception to report. Nobody receives this response; the status
+      // is for telemetry, and 499 is what nginx logs for the same thing. Checked first
+      // because the rejection is the abort reason, which can be any value at all.
+      if (c.req.raw.signal.aborted) {
+        span.setAttribute("http.status_code", CLIENT_CLOSED_REQUEST);
+        return new Response(null, { status: CLIENT_CLOSED_REQUEST });
+      }
 
       span.recordException(err as Error);
       if (isBlocked(err)) {

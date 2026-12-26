@@ -8,3 +8,7 @@ allowBuilds:
   protobufjs: false
   sharp: false
   unrs-resolver: false
+
+# The default of one minute is too short for the largest packages' metadata (over 20 MB)
+# on a slow connection, and a timeout fails the whole install.
+fetchTimeout: 300000

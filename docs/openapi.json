@@ -2155,7 +2155,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2330,7 +2330,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2505,7 +2505,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2680,7 +2680,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2855,7 +2855,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3022,7 +3022,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3189,7 +3189,7 @@
             }
           },
           "503": {
-            "description": "Authentication backend unavailable (AUTH_UNAVAILABLE, fails closed)",
+            "description": "The gateway's own database is unavailable: AUTH_UNAVAILABLE (authentication fails closed) or ROUTING_UNAVAILABLE (the route could not be looked up). The upstream was not called.",
             "content": {
               "application/json": {
                 "schema": {

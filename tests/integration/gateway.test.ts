@@ -1,6 +1,13 @@
 import { gzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AddressInfo } from "node:net";
+import { serve, type ServerType } from "@hono/node-server";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
+import { db } from "../../src/db/index.js";
+import { requestLogs } from "../../src/db/schema.js";
+import * as sentry from "../../src/monitoring/sentry.js";
+import { flushRequestLogs } from "../../src/telemetry/requestLogWriter.js";
 import {
   createApiKey,
   createTenant,
@@ -177,6 +184,58 @@ describe("gateway request path", () => {
   it("returns 502 when the upstream is unreachable", async () => {
     await addRoute("/down", "http://127.0.0.1:59999");
     expect((await call("/gateway/down")).status).toBe(502);
+  });
+
+  it("returns 503, not 502, when its own route lookup fails", async () => {
+    // Caches the key and the rate limit config, so only the route lookup needs Postgres.
+    expect((await call("/gateway/uncached")).status).toBe(404);
+    const select = vi.spyOn(db, "select").mockImplementation(() => {
+      throw new Error("connection refused");
+    });
+    try {
+      const res = await call("/gateway/uncached");
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: "ROUTING_UNAVAILABLE" });
+      expect(upstream.requests).toHaveLength(0);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it("records a client that hangs up as 499, neither a 5xx nor a reported exception", async () => {
+    const captured = vi.spyOn(sentry, "captureException");
+    // Over a real socket: app.request() has no client connection to drop.
+    let server!: ServerType;
+    const port = await new Promise<number>((resolve) => {
+      server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, (info) =>
+        resolve((info as AddressInfo).port),
+      );
+    });
+    try {
+      const abort = new AbortController();
+      const pending = fetch(`http://127.0.0.1:${port}/gateway/svc/slow`, {
+        headers: { Authorization: `Bearer ${apiKey.rawKey}` },
+        signal: abort.signal,
+      });
+      await vi.waitFor(() => expect(upstream.requests).toHaveLength(1));
+      abort.abort();
+      await expect(pending).rejects.toThrow();
+
+      const rows = await vi.waitFor(async () => {
+        await flushRequestLogs();
+        const found = await db
+          .select({ statusCode: requestLogs.statusCode, upstreamCalled: requestLogs.upstreamCalled })
+          .from(requestLogs)
+          .where(eq(requestLogs.tenantId, tenant.tenantId));
+        expect(found).toHaveLength(1);
+        return found;
+      });
+      expect(rows).toEqual([{ statusCode: 499, upstreamCalled: true }]);
+      expect(captured).not.toHaveBeenCalled();
+    } finally {
+      captured.mockRestore();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("returns 404 for an unconfigured prefix", async () => {

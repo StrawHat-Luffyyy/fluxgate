@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { compare, hash, hashSync } from "@node-rs/bcrypt";
 import { eq } from "drizzle-orm";
 import { sign } from "hono/jwt";
 import { env } from "../config/env.js";
@@ -15,9 +15,14 @@ const SESSION_SECONDS = 60 * 60 * 24;
 
 // Compared against when the email is unknown, so that a missing user takes as
 // long as a wrong password and the login endpoint cannot be used to find accounts.
-const DUMMY_HASH = bcrypt.hashSync("fluxgate-timing-equaliser", BCRYPT_ROUNDS);
+const DUMMY_HASH = hashSync("fluxgate-timing-equaliser", { cost: BCRYPT_ROUNDS });
 
-export const hashPassword = (password: string) => bcrypt.hash(password, BCRYPT_ROUNDS);
+// The native implementation hashes on the libuv thread pool. A JavaScript one runs on
+// the event loop, where a burst of logins would stall every tenant's proxied traffic.
+export const hashPassword = (password: string) => hash(password, { cost: BCRYPT_ROUNDS });
+
+export const verifyPassword = (password: string, passwordHash: string) =>
+  compare(password, passwordHash);
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
@@ -76,7 +81,7 @@ export async function loginUser(input: LoginInput): Promise<{ token: string }> {
     .where(eq(users.email, normalizeEmail(input.email)))
     .limit(1);
 
-  const isValid = await bcrypt.compare(input.password, user?.passwordHash ?? DUMMY_HASH);
+  const isValid = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !isValid) {
     throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
   }

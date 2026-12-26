@@ -28,6 +28,8 @@ export function SignupForm() {
       });
       await api("/auth/login", { method: "POST", body: credentials });
     },
+    // A full navigation, so no cached data survives into another session.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     onSuccess: () => window.location.assign("/overview"),
     onError: (err) => {
       const { field, message } = fieldErrorFrom(err, ["tenantName", "email", "password"]);
