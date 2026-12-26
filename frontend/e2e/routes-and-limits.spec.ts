@@ -58,6 +58,8 @@ test.describe("routes", () => {
     await page.getByRole("button", { name: "Delete /orders" }).click();
     await page.getByRole("button", { name: "Delete route" }).click();
     await expect(row).toHaveCount(0);
+    // The row goes at once, before the gateway has answered. This says that it has.
+    await expect(page.getByText("Route /orders deleted")).toBeVisible();
     expect(await viaGateway(request, key, "/orders/3")).toBe(404);
 
     await first.close();
