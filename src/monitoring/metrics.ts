@@ -41,6 +41,13 @@ export const rateLimitFailOpen = new Counter({
   registers: [register],
 });
 
+export const apiKeyRejections = new Counter({
+  name: "fluxgate_api_key_rejections_total",
+  help: "Gateway requests refused before proxying because of their API key",
+  labelNames: ["reason"],
+  registers: [register],
+});
+
 export const kafkaPublishFailures = new Counter({
   name: "fluxgate_kafka_publish_failures_total",
   help: "Failed Kafka publish attempts (messages are requeued, see fluxgate_telemetry_dropped_total)",

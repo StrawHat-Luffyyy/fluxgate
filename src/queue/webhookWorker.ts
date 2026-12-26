@@ -52,6 +52,8 @@ export const processDelivery = async (job: Job<WebhookJob>) => {
       delivery: webhookDeliveries,
       url: webhookEndpoints.url,
       encryptedSecret: webhookEndpoints.encryptedSecret,
+      previousEncryptedSecret: webhookEndpoints.previousEncryptedSecret,
+      previousSecretExpiresAt: webhookEndpoints.previousSecretExpiresAt,
       enabledAt: webhookEndpoints.enabledAt,
     })
     .from(webhookDeliveries)
@@ -72,6 +74,11 @@ export const processDelivery = async (job: Job<WebhookJob>) => {
     throw new UnrecoverableError("Endpoint is disabled");
   }
 
+  const secrets = [decryptSecret(row.encryptedSecret)];
+  if (row.previousEncryptedSecret && row.previousSecretExpiresAt && row.previousSecretExpiresAt > new Date()) {
+    secrets.push(decryptSecret(row.previousEncryptedSecret));
+  }
+
   const body = JSON.stringify({
     id: row.delivery.id,
     type: row.delivery.eventType,
@@ -88,7 +95,7 @@ export const processDelivery = async (job: Job<WebhookJob>) => {
         "User-Agent": "FluxGate-Webhooks/1.0",
         "X-FluxGate-Delivery": row.delivery.id,
         "X-FluxGate-Event": row.delivery.eventType,
-        "X-FluxGate-Signature": signPayload(decryptSecret(row.encryptedSecret), body),
+        "X-FluxGate-Signature": signPayload(secrets, body),
       },
       body,
       signal: AbortSignal.timeout(env.WEBHOOK_TIMEOUT_MS),

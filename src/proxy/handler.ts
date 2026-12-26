@@ -10,7 +10,7 @@ import { cacheGet, cacheSet } from "../redis/cache.js";
 import { AppError } from "../lib/AppError.js";
 import { BlockedTargetError, guardedFetch } from "../lib/ssrf.js";
 import { clientIpOf } from "../lib/clientIp.js";
-import { SESSION_COOKIE } from "../middleware/dashBoardAuth.js";
+import { SESSION_COOKIE_NAMES } from "../middleware/dashBoardAuth.js";
 import { captureException } from "../monitoring/sentry.js";
 import { countingStream } from "./countingStream.js";
 import { buildUpstreamUrl, remainingPathOf, routePrefixOf } from "./path.js";
@@ -32,6 +32,24 @@ const HOP_BY_HOP = [
   "transfer-encoding",
   "upgrade",
 ];
+
+/** A sender can name further headers that apply to its connection only. */
+const dropHopByHop = (headers: Headers) => {
+  const nominated = (headers.get("connection") ?? "").split(",").map((name) => name.trim());
+  for (const name of [...HOP_BY_HOP, ...nominated]) {
+    // Anything that is not a token would make delete() throw.
+    if (/^[\w!#$%&'*+.^`|~-]+$/.test(name)) headers.delete(name);
+  }
+};
+
+/**
+ * Whether a cookie would arrive back as the dashboard session. Browsers send a cookie
+ * without a name as its bare value, so "=Fluxgate_session=x" counts too.
+ */
+const isSessionCookie = (cookie: string) => {
+  const name = cookie.replace(/^[\s=]+/, "").split(/[=;]/, 1)[0].trim();
+  return SESSION_COOKIE_NAMES.includes(name);
+};
 
 const resolveTarget = async (tenantId: string, pathPrefix: string): Promise<string | null> => {
   const cacheKey = routeCacheKey(tenantId, pathPrefix);
@@ -64,7 +82,7 @@ const resolveTarget = async (tenantId: string, pathPrefix: string): Promise<stri
 
 const buildUpstreamHeaders = (c: Context<Env>, tenantId: string): Headers => {
   const headers = new Headers(c.req.raw.headers);
-  for (const name of HOP_BY_HOP) headers.delete(name);
+  dropHopByHop(headers);
   headers.delete("host");
 
   // The FluxGate API key authenticates the caller to the gateway and must not
@@ -80,7 +98,7 @@ const buildUpstreamHeaders = (c: Context<Env>, tenantId: string): Headers => {
     const kept = cookie
       .split(";")
       .map((part) => part.trim())
-      .filter((part) => !part.startsWith(`${SESSION_COOKIE}=`));
+      .filter((part) => !isSessionCookie(part));
     if (kept.length > 0) headers.set("cookie", kept.join("; "));
     else headers.delete("cookie");
   }
@@ -109,13 +127,24 @@ const buildUpstreamHeaders = (c: Context<Env>, tenantId: string): Headers => {
 
 const buildResponseHeaders = (upstream: Headers): Headers => {
   const headers = new Headers(upstream);
-  for (const name of HOP_BY_HOP) headers.delete(name);
-  // fetch has already decompressed the body, so these would now describe the
-  // wrong bytes and the client would fail to decode the response.
+  // fetch has already decompressed the body, so these would describe the wrong bytes. The
+  // rest of a body longer than its Content-Length is read as the next response on that
+  // connection, so this comes first: an upstream could name Content-Encoding in Connection
+  // and have it dropped below before it was seen here.
   if (headers.has("content-encoding")) {
     headers.delete("content-encoding");
     headers.delete("content-length");
   }
+  dropHopByHop(headers);
+  // The dashboard API is on this origin too, so an upstream must not be able to replace
+  // or clear its session, or decide how browsers may reach this host.
+  const cookies = headers.getSetCookie();
+  headers.delete("set-cookie");
+  for (const cookie of cookies) {
+    if (!isSessionCookie(cookie)) headers.append("set-cookie", cookie);
+  }
+  headers.delete("clear-site-data");
+  headers.delete("strict-transport-security");
   headers.delete("x-powered-by");
   headers.delete("server");
   return headers;

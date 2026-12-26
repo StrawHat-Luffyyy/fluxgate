@@ -8,7 +8,7 @@ Forest, explains anomalies with SHAP and POSTs HMAC-signed alerts to the gateway
 
 ```bash
 cd ai-service
-python -m venv --system-site-packages .venv      # or a plain venv + pip install -r requirements.txt
+python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt   # Windows; use .venv/bin/python elsewhere
 
 .venv/Scripts/python train.py                    # writes models/<version>/ and updates models/LATEST
@@ -17,6 +17,9 @@ export INTERNAL_ALERT_SECRET=...                 # required; same value as the g
 .venv/Scripts/python -m pytest --cov=.           # tests (no Kafka needed)
 .venv/Scripts/python evaluate.py                 # sanity evaluation (see below)
 ```
+
+The `requirements*.txt` files pin every package by version and hash. They are generated: edit the
+`.in` file, then run the `uv pip compile` command at the top of the `.txt` file.
 
 Configuration is by environment variable, see `.env.example`: `KAFKA_BROKERS`, `KAFKA_TOPIC`,
 `KAFKA_DLQ_TOPIC`, `KAFKA_GROUP_ID`, `ALERT_ENDPOINT`, `INTERNAL_ALERT_SECRET` (required, startup

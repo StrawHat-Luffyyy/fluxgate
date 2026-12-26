@@ -7,6 +7,7 @@ import {
   createApiKey,
   createTenant,
   createViewer,
+  invite,
   PASSWORD,
   resetState,
   startTestServer,
@@ -137,6 +138,46 @@ describe("tenant isolation", () => {
       const viewer = await createViewer(tenantA);
       expect((await tenantB.request("DELETE", `/team/${viewer.userId}`)).status).toBe(404);
     });
+
+    it("returns 404 when making a password reset link for another tenant's member", async () => {
+      const viewer = await createViewer(tenantA);
+      expect((await tenantB.request("POST", `/team/${viewer.userId}/reset-link`)).status).toBe(404);
+    });
+
+    it("hides another tenant's invites and refuses to revoke them", async () => {
+      const { invite: pending } = await invite(tenantA, "new@example.com");
+      const list = await tenantB.request("GET", "/team/invites");
+      expect(((await list.json()) as { invites: unknown[] }).invites).toEqual([]);
+      expect((await tenantB.request("DELETE", `/team/invites/${pending.id}`)).status).toBe(404);
+      const own = await tenantA.request("GET", "/team/invites");
+      expect(((await own.json()) as { invites: unknown[] }).invites).toHaveLength(1);
+    });
+  });
+
+  describe("sessions and audit log", () => {
+    const sessionsOf = async (session: Session) => {
+      const res = await session.request("GET", "/auth/sessions");
+      return ((await res.json()) as { sessions: { id: string }[] }).sessions;
+    };
+
+    // Sessions belong to a person, so a colleague is as much of an outsider.
+    it.each(["another tenant", "the same tenant"])("cannot see or end a session from %s", async (where) => {
+      const other = where === "another tenant" ? tenantB : await createViewer(tenantA);
+      const [target] = await sessionsOf(tenantA);
+      expect((await sessionsOf(other)).map((row) => row.id)).not.toContain(target.id);
+      expect((await other.request("DELETE", `/auth/sessions/${target.id}`)).status).toBe(404);
+      expect((await tenantA.request("GET", "/keys")).status).toBe(200);
+    });
+
+    it("does not list another tenant's audit events", async () => {
+      await createApiKey(tenantA);
+      const actions = async (session: Session) => {
+        const res = await session.request("GET", "/audit");
+        return ((await res.json()) as { events: { action: string }[] }).events.map((e) => e.action);
+      };
+      expect(await actions(tenantA)).toContain("key.created");
+      expect(await actions(tenantB)).not.toContain("key.created");
+    });
   });
 
   describe("webhooks", () => {
@@ -157,6 +198,7 @@ describe("tenant isolation", () => {
       expect((await tenantB.request("PATCH", `/webhooks/${id}`, { enabled: false })).status).toBe(404);
       expect((await tenantB.request("DELETE", `/webhooks/${id}`)).status).toBe(404);
       expect((await tenantB.request("POST", `/webhooks/${id}/test`)).status).toBe(404);
+      expect((await tenantB.request("POST", `/webhooks/${id}/rotate-secret`)).status).toBe(404);
     });
 
     it("hides another tenant's deliveries and refuses to retry them", async () => {
@@ -188,7 +230,7 @@ describe("tenant isolation", () => {
     it("never returns a signing secret after creation", async () => {
       await createEndpoint();
       const res = await tenantA.request("GET", "/webhooks");
-      expect(await res.text()).not.toMatch(/secret/i);
+      expect(await res.text()).not.toMatch(/whsec_|encrypted/i);
     });
   });
 
@@ -313,7 +355,7 @@ describe("role hierarchy", () => {
     ["POST", "/keys", { name: "x" }],
     ["POST", "/admin/routes", { pathPrefix: "/x", targetUrl: "https://example.com" }],
     ["POST", "/webhooks", { url: WEBHOOK_URL }],
-    ["POST", "/team", { email: "new@example.com", password: PASSWORD, role: "viewer" }],
+    ["POST", "/team/invites", { email: "new@example.com", role: "viewer" }],
   ];
 
   it.each(mutations)("denies a viewer %s %s", async (method, path, body) => {
@@ -322,6 +364,11 @@ describe("role hierarchy", () => {
 
   it.each(mutations)("allows an admin %s %s", async (method, path, body) => {
     expect((await admin.request(method, path, body)).status).toBe(201);
+  });
+
+  it.each(["/team/invites", "/audit"])("keeps GET %s for admins", async (path) => {
+    expect((await viewer.request("GET", path)).status).toBe(403);
+    expect((await admin.request("GET", path)).status).toBe(200);
   });
 
   const reads = ["/keys", "/admin/routes", "/webhooks", "/webhooks/deliveries", "/team"];

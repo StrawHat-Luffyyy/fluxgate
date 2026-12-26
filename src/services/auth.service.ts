@@ -1,17 +1,16 @@
 import { compare, hash, hashSync } from "@node-rs/bcrypt";
-import { eq } from "drizzle-orm";
-import { sign } from "hono/jwt";
-import { env } from "../config/env.js";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { tenants, users } from "../db/schema.js";
+import { accountLinks, sessions, tenants, users } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
 import { createChildLogger } from "../lib/logger.js";
 import { isUniqueViolation } from "../lib/validate.js";
+import { recordAudit, type Actor } from "./audit.service.js";
+import { startSession, type Device } from "./session.service.js";
 
 const log = createChildLogger("auth-service");
 
 const BCRYPT_ROUNDS = 10;
-const SESSION_SECONDS = 60 * 60 * 24;
 
 // Compared against when the email is unknown, so that a missing user takes as
 // long as a wrong password and the login endpoint cannot be used to find accounts.
@@ -74,7 +73,15 @@ export interface LoginInput {
   password: string;
 }
 
-export async function loginUser(input: LoginInput): Promise<{ token: string }> {
+const invalidCredentials = () =>
+  AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
+
+/** Returns the session cookie value. */
+export async function loginUser(
+  input: LoginInput,
+  device: Device,
+  requestId: string,
+): Promise<string> {
   const [user] = await db
     .select()
     .from(users)
@@ -82,23 +89,62 @@ export async function loginUser(input: LoginInput): Promise<{ token: string }> {
     .limit(1);
 
   const isValid = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
-  if (!user || !isValid) {
-    throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
-  }
+  if (!user || !isValid) throw invalidCredentials();
 
-  const token = await sign(
-    {
-      userId: user.id,
-      exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS,
-    },
-    env.JWT_SECRET,
-  );
+  const token = await db.transaction(async (tx) => {
+    // Checking a password takes a while, and it may have been changed meanwhile. The
+    // change ends all sessions, so one started from the old password must not follow it.
+    const [current] = await tx
+      .select({ passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("share");
+    if (current?.passwordHash !== user.passwordHash) throw invalidCredentials();
+
+    const { tenantId, id: userId, email } = user;
+    await recordAudit(tx, { tenantId, userId, email, ip: device.ip, requestId }, "session.started", null);
+    return startSession(tx, userId, device);
+  });
 
   log.info({ userId: user.id }, "User logged in");
-  return { token };
+  return token;
 }
 
-export const SESSION_MAX_AGE_SECONDS = SESSION_SECONDS;
+/**
+ * Ends every other session and cancels an unused reset link: the usual reason to change a
+ * password is that someone else may have a way in.
+ */
+export async function changePassword(
+  actor: Actor,
+  sessionId: string,
+  input: { currentPassword: string; newPassword: string },
+) {
+  const [user] = await db
+    .select({ passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.id, actor.userId));
+  if (!user || !(await verifyPassword(input.currentPassword, user.passwordHash))) {
+    // Not a 401, which tells the dashboard that the session has ended.
+    throw AppError.badRequest("currentPassword: That is not your current password.", "VALIDATION_ERROR");
+  }
+
+  const passwordHash = await hashPassword(input.newPassword);
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(users)
+      .set({ passwordHash })
+      .where(and(eq(users.id, actor.userId), eq(users.passwordHash, user.passwordHash)))
+      .returning({ id: users.id });
+    if (updated.length === 0) {
+      throw AppError.conflict("The password was just changed elsewhere", "PASSWORD_CHANGED");
+    }
+    await tx
+      .delete(sessions)
+      .where(and(eq(sessions.userId, actor.userId), ne(sessions.id, sessionId)));
+    await tx.delete(accountLinks).where(eq(accountLinks.userId, actor.userId));
+    await recordAudit(tx, actor, "password.changed", actor.userId);
+  });
+}
 
 export async function getProfile(userId: string) {
   const [row] = await db

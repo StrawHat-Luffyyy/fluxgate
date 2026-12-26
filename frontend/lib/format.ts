@@ -56,6 +56,31 @@ export const formatRelative = (iso: string) => {
   return formatDate(iso);
 };
 
+const BROWSERS: [RegExp, string][] = [
+  // Before Chrome and Safari, whose names these also contain.
+  [/Edg\//, "Edge"],
+  [/OPR\//, "Opera"],
+  [/Firefox\/|FxiOS\//, "Firefox"],
+  [/Chrome\/|CriOS\//, "Chrome"],
+  [/Safari\//, "Safari"],
+];
+const SYSTEMS: [RegExp, string][] = [
+  [/iPhone|iPad/, "iOS"],
+  [/Android/, "Android"],
+  [/Windows/, "Windows"],
+  [/Mac OS X/, "macOS"],
+  [/Linux/, "Linux"],
+];
+
+/** Enough for someone to recognise their own browser. Never used for a decision. */
+export const describeDevice = (userAgent: string | null) => {
+  const nameIn = (names: [RegExp, string][]) => names.find(([test]) => test.test(userAgent ?? ""))?.[1];
+  const browser = nameIn(BROWSERS);
+  const system = nameIn(SYSTEMS);
+  if (browser && system) return `${browser} on ${system}`;
+  return browser ?? system ?? "Unknown browser";
+};
+
 /**
  * Enough decimals for an axis to tell its ticks apart at this scale, and no more: a
  * chart topping out at 0.4% needs 0.1% steps, while one at 40% needs whole numbers.

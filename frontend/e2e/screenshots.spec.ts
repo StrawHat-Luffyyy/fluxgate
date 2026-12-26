@@ -4,8 +4,8 @@ import {
   expect,
   GATEWAY_URL,
   guardMessage,
+  joinTeam,
   logIn,
-  PASSWORD,
   postAlert,
   signUp,
   startServer,
@@ -125,9 +125,11 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     )
     .toBe(0);
 
-  await page.request.post(`${GATEWAY_URL}/team`, {
-    data: { email: uniqueEmail("viewer"), password: PASSWORD, role: "viewer" },
+  await joinTeam(page, request, "viewer", "viewer");
+  const invited = await page.request.post(`${GATEWAY_URL}/team/invites`, {
+    data: { email: uniqueEmail("pending"), role: "viewer" },
   });
+  const { token } = await invited.json();
 
   // Request logs are written in one-second batches, and analytics are cached for ten.
   await page.waitForTimeout(12_000);
@@ -161,11 +163,19 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await expect(page.getByRole("heading", { name: "Team" })).toBeVisible();
     await shoot(page, `team-${variant}`);
 
+    await page.goto("/account");
+    await expect(page.getByTestId("session-row").first()).toBeVisible();
+    await shoot(page, `account-${variant}`);
+
     if (variant.startsWith("mobile")) {
       await page.getByRole("button", { name: "Open navigation" }).click();
       await page.waitForTimeout(250);
       await page.screenshot({ path: path.join(OUT, `navigation-${variant}.png`) });
     }
+
+    await page.goto(`/accept#${token}`);
+    await expect(page.getByRole("button", { name: "Join workspace" })).toBeVisible();
+    await shoot(page, `accept-${variant}`);
   });
 
   // States a populated workspace never shows: the secret dialog, and first-run empties.

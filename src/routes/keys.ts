@@ -26,7 +26,7 @@ keysRouter.get("/", requiredRole("viewer"), async (c) => {
 
 keysRouter.post("/", requiredRole("admin"), async (c) => {
   const input = await parseBody(c, createKeySchema);
-  const { key, rawKey } = await createApiKey(c.get("tenantId"), input);
+  const { key, rawKey } = await createApiKey(c.get("actor"), input);
   return c.json(
     {
       key,
@@ -39,7 +39,7 @@ keysRouter.post("/", requiredRole("admin"), async (c) => {
 
 keysRouter.post("/:id/rotate", requiredRole("admin"), async (c) => {
   const { key, rawKey } = await rotateApiKey(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "API key"),
   );
   return c.json(
@@ -54,7 +54,7 @@ keysRouter.post("/:id/rotate", requiredRole("admin"), async (c) => {
 
 keysRouter.delete("/:id", requiredRole("admin"), async (c) => {
   const key = await revokeApiKey(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "API key"),
   );
   return c.json({ key });

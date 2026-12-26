@@ -40,6 +40,9 @@
       "name": "Anomalies"
     },
     {
+      "name": "Audit"
+    },
+    {
       "name": "Internal"
     },
     {
@@ -233,7 +236,7 @@
         ],
         "operationId": "login",
         "summary": "Log in and set the session cookie",
-        "description": "Sets the HttpOnly `Fluxgate_session` cookie (JWT HS256, 24 h, SameSite=Strict, Path=/, Secure when COOKIE_SECURE is true or, by default, NODE_ENV=production). Throttled to 30 attempts per client IP per 15 minutes.",
+        "description": "Sets the HttpOnly session cookie (24 h, SameSite=Strict, Path=/). It is `__Host-Fluxgate_session` with Secure when COOKIE_SECURE is true or, by default, NODE_ENV=production, and `Fluxgate_session` otherwise. Throttled to 30 attempts per client IP and 20 failed attempts per email, each per 15 minutes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -249,7 +252,7 @@
             "description": "Logged in",
             "headers": {
               "Set-Cookie": {
-                "description": "Fluxgate_session=<jwt>; Max-Age=86400; Path=/; HttpOnly; SameSite=Strict[; Secure]",
+                "description": "Fluxgate_session=<jwt>; Max-Age=86400; Path=/; HttpOnly; SameSite=Strict, or the same with the __Host- prefix and Secure",
                 "schema": {
                   "type": "string"
                 }
@@ -302,11 +305,11 @@
           "Auth"
         ],
         "operationId": "logout",
-        "summary": "Clear the session cookie",
-        "description": "No authentication required. Only clears the cookie client side; the JWT is not revoked and stays valid until it expires (24 h).",
+        "summary": "End the session",
+        "description": "Ends the session on the server and clears the cookie. Succeeds without a session too.",
         "responses": {
           "200": {
-            "description": "Cookie cleared",
+            "description": "Signed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -323,6 +326,16 @@
                       "const": "Logged out"
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The cookie was cleared, but the session could not be ended (SESSION_NOT_ENDED); no requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBasic"
                 }
               }
             }
@@ -368,6 +381,378 @@
           },
           "404": {
             "$ref": "#/components/responses/E404"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "changePassword",
+        "summary": "Change your password",
+        "description": "Any role. Ends all your other sessions. Wrong current passwords count towards the same limit as failed logins. Also cancels an unused password reset link for the account.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Changed"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "409": {
+            "description": "The password was changed by another request meanwhile (PASSWORD_CHANGED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/auth/sessions": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "listSessions",
+        "summary": "List your sessions",
+        "description": "Any role. Only your own, most recently used first.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sessions"
+                  ],
+                  "properties": {
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Session"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "endOtherSessions",
+        "summary": "Sign out everywhere else",
+        "description": "Any role. Ends all your sessions except the one making this request. Also cancels an unused password reset link for the account.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ended"
+                  ],
+                  "properties": {
+                    "ended": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/auth/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "endSession",
+        "summary": "End one of your sessions",
+        "description": "Any role.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Ended"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/auth/link/preview": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "previewLink",
+        "summary": "See what an invite or reset link is for",
+        "description": "No session needed. Does not use the link. Throttled to 30 requests per client IP per 15 minutes, together with POST /auth/link/accept.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "$ref": "#/components/schemas/LinkToken"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A link that can be used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "link"
+                  ],
+                  "properties": {
+                    "link": {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "email",
+                        "tenantName"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "invite",
+                            "password_reset"
+                          ]
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "tenantName": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "404": {
+            "description": "Unknown, used, replaced, revoked or expired (LINK_INVALID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/auth/link/accept": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "acceptLink",
+        "summary": "Set a password with an invite or reset link",
+        "description": "No session needed. An invite creates the account with the email and role the admin chose. A reset ends all sessions of the account. Either signs you in, and the link cannot be used again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "password"
+                ],
+                "properties": {
+                  "token": {
+                    "$ref": "#/components/schemas/LinkToken"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 72
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password set and signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Set-Cookie": {
+                "description": "As for POST /auth/login",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "404": {
+            "description": "Unknown, used, replaced, revoked or expired (LINK_INVALID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Someone created an account with the invited email meanwhile (USER_EXISTS)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "429": {
+            "$ref": "#/components/responses/Throttled"
           },
           "500": {
             "$ref": "#/components/responses/E500"
@@ -644,14 +1029,65 @@
             "$ref": "#/components/responses/E500"
           }
         }
+      }
+    },
+    "/team/invites": {
+      "get": {
+        "tags": [
+          "Team"
+        ],
+        "operationId": "listInvites",
+        "summary": "List pending invites",
+        "description": "Minimum role: admin. Without expired ones.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Invites, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "invites"
+                  ],
+                  "properties": {
+                    "invites": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Invite"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
       },
       "post": {
         "tags": [
           "Team"
         ],
-        "operationId": "createMember",
-        "summary": "Add a team member",
-        "description": "Minimum role: admin. The admin sets the new member's initial password.",
+        "operationId": "createInvite",
+        "summary": "Invite a team member",
+        "description": "Minimum role: admin. No email is sent: pass the link on yourself. Valid for 7 days and one use. Inviting the same email again replaces the earlier link.",
         "security": [
           {
             "sessionCookie": []
@@ -663,7 +1099,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateMemberRequest"
+                "$ref": "#/components/schemas/CreateInviteRequest"
               }
             }
           }
@@ -676,11 +1112,15 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "member"
+                    "invite",
+                    "token"
                   ],
                   "properties": {
-                    "member": {
-                      "$ref": "#/components/schemas/Member"
+                    "invite": {
+                      "$ref": "#/components/schemas/Invite"
+                    },
+                    "token": {
+                      "$ref": "#/components/schemas/LinkToken"
                     }
                   }
                 }
@@ -715,6 +1155,129 @@
         }
       }
     },
+    "/team/invites/{id}": {
+      "delete": {
+        "tags": [
+          "Team"
+        ],
+        "operationId": "revokeInvite",
+        "summary": "Revoke an invite",
+        "description": "Minimum role: admin.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Invite id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/team/{id}/reset-link": {
+      "post": {
+        "tags": [
+          "Team"
+        ],
+        "operationId": "createResetLink",
+        "summary": "Create a password reset link for a member",
+        "description": "Minimum role: admin. No email is sent: pass the link on yourself. Valid for 24 hours and one use. Replaces an earlier one. Not for your own account: use POST /auth/password. Nothing changes for the member until it is used.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "User id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "email",
+                    "expiresAt",
+                    "token"
+                  ],
+                  "properties": {
+                    "email": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "token": {
+                      "$ref": "#/components/schemas/LinkToken"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
     "/team/{id}": {
       "patch": {
         "tags": [
@@ -722,7 +1285,7 @@
         ],
         "operationId": "updateMemberRole",
         "summary": "Change a member's role",
-        "description": "Minimum role: admin.",
+        "description": "Minimum role: admin. Demoting an admin also ends the invite and reset links they created.",
         "security": [
           {
             "sessionCookie": []
@@ -1284,7 +1847,7 @@
         ],
         "operationId": "createWebhook",
         "summary": "Create a webhook endpoint",
-        "description": "Minimum role: admin. The signing secret is returned once only; there is no endpoint to read or rotate it later.",
+        "description": "Minimum role: admin. The signing secret is returned once only. It cannot be read later, only rotated.",
         "security": [
           {
             "sessionCookie": []
@@ -1566,6 +2129,79 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/webhooks/{id}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "operationId": "rotateWebhookSecret",
+        "summary": "Replace the signing secret",
+        "description": "Minimum role: admin. For 24 hours, payloads carry one v1 signature for the new secret and one for the previous. Rotating again within that time drops the oldest.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Webhook endpoint id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rotated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "endpoint",
+                    "secret",
+                    "message"
+                  ],
+                  "properties": {
+                    "endpoint": {
+                      "$ref": "#/components/schemas/WebhookEndpoint"
+                    },
+                    "secret": {
+                      "type": "string",
+                      "pattern": "^whsec_[0-9a-f]{48}$",
+                      "description": "Shown once. Use as the HMAC key, including the whsec_ prefix."
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -1906,6 +2542,96 @@
         }
       }
     },
+    "/audit": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "operationId": "listAuditEvents",
+        "summary": "List who changed what",
+        "description": "Minimum role: admin. Keyset pagination, newest first. Kept for 365 days.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Pass back nextCursor. Anything else gives 400 VALIDATION_ERROR."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "events",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AuditEvent"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Non-null whenever the page is full, so the last page may be followed by one empty page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
     "/internal/alerts": {
       "post": {
         "tags": [
@@ -2100,7 +2826,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2275,7 +3001,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2450,7 +3176,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2625,7 +3351,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2800,7 +3526,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2967,7 +3693,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3134,7 +3860,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded",
+            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3225,9 +3951,9 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^t=\\d+,v1=[0-9a-f]{64}$"
+              "pattern": "^t=\\d+(,v1=[0-9a-f]{64}){1,2}$"
             },
-            "description": "`t=<unix seconds>,v1=<hex>`; v1 = HMAC-SHA256(secret, `${t}.${rawBody}`), where secret is the whsec_ string returned when the endpoint was created and rawBody is the exact request bytes. Recompute, compare in constant time, and reject if |now - t| > 300 s."
+            "description": "`t=<unix seconds>,v1=<hex>`; v1 = HMAC-SHA256(secret, `${t}.${rawBody}`), where secret is the endpoint's whsec_ string and rawBody is the exact request bytes. For 24 hours after the secret is rotated there are two v1 values, so accept the request if any of them matches. Compare in constant time, and reject if |now - t| > 300 s."
           },
           {
             "name": "X-FluxGate-Delivery",
@@ -3299,9 +4025,9 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^t=\\d+,v1=[0-9a-f]{64}$"
+              "pattern": "^t=\\d+(,v1=[0-9a-f]{64}){1,2}$"
             },
-            "description": "`t=<unix seconds>,v1=<hex>`; v1 = HMAC-SHA256(secret, `${t}.${rawBody}`), where secret is the whsec_ string returned when the endpoint was created and rawBody is the exact request bytes. Recompute, compare in constant time, and reject if |now - t| > 300 s."
+            "description": "`t=<unix seconds>,v1=<hex>`; v1 = HMAC-SHA256(secret, `${t}.${rawBody}`), where secret is the endpoint's whsec_ string and rawBody is the exact request bytes. For 24 hours after the secret is rotated there are two v1 values, so accept the request if any of them matches. Compare in constant time, and reject if |now - t| > 300 s."
           },
           {
             "name": "X-FluxGate-Delivery",
@@ -3376,7 +4102,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "Fluxgate_session",
-        "description": "JWT (HS256) in an HttpOnly cookie set by POST /auth/login. Role and tenant are re-read from the database on every request. A missing, invalid or expired token, or a deleted user, gives 401."
+        "description": "Signed reference (JWT, HS256) to a session, in an HttpOnly cookie set by POST /auth/login and POST /auth/link/accept. Named `__Host-Fluxgate_session` when cookies are Secure, which is the default in production. The session, role and tenant are read from the database on every request, so signing out, a role change or removal applies on the next one. A missing, invalid, expired or ended session gives 401."
       },
       "apiKey": {
         "type": "http",
@@ -3407,7 +4133,7 @@
         }
       },
       "E401": {
-        "description": "No session cookie, invalid/expired token, or user no longer exists. error is \"Unauthorized\"; no requestId.",
+        "description": "No session cookie, or the session is invalid, expired or ended. error is \"Unauthorized\"; no requestId.",
         "content": {
           "application/json": {
             "schema": {
@@ -3457,7 +4183,7 @@
         }
       },
       "Throttled": {
-        "description": "Per-IP throttle exceeded (TOO_MANY_REQUESTS); no requestId",
+        "description": "Too many attempts (TOO_MANY_REQUESTS); no requestId",
         "headers": {
           "Retry-After": {
             "schema": {
@@ -3806,29 +4532,6 @@
           }
         }
       },
-      "CreateMemberRequest": {
-        "type": "object",
-        "required": [
-          "email",
-          "password",
-          "role"
-        ],
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "maxLength": 254
-          },
-          "password": {
-            "type": "string",
-            "minLength": 10,
-            "maxLength": 72
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          }
-        }
-      },
       "UpdateRoleRequest": {
         "type": "object",
         "required": [
@@ -3955,7 +4658,8 @@
           "url",
           "enabledAt",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "previousSecretExpiresAt"
         ],
         "properties": {
           "id": {
@@ -3981,6 +4685,14 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "previousSecretExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "After a rotation, the previous secret also signs until this time"
           }
         }
       },
@@ -4487,6 +5199,179 @@
                 }
               }
             }
+          }
+        }
+      },
+      "CreateInviteRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        }
+      },
+      "Invite": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "role",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "properties": {
+          "currentPassword": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 72
+          },
+          "newPassword": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 72
+          }
+        }
+      },
+      "LinkToken": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "Shown once, to the admin who created the link. The dashboard puts it in the fragment of `/accept#<token>`, which browsers do not send to any server."
+      },
+      "Session": {
+        "type": "object",
+        "required": [
+          "id",
+          "ip",
+          "userAgent",
+          "createdAt",
+          "lastSeenAt",
+          "current"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "userAgent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Updated at most every 5 minutes"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "The session making this request"
+          }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "actorId",
+          "actorEmail",
+          "action",
+          "targetId",
+          "details",
+          "ip",
+          "requestId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actorId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actorEmail": {
+            "type": "string",
+            "description": "A copy, so it stays readable after the account is removed"
+          },
+          "action": {
+            "type": "string",
+            "examples": [
+              "key.revoked",
+              "member.invited",
+              "session.started"
+            ]
+          },
+          "targetId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "details": {
+            "type": "object",
+            "description": "Depends on the action. Never holds a secret; URLs are reduced to their origin."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

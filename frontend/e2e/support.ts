@@ -91,6 +91,29 @@ export async function logIn(page: Page, account: Account) {
   expect(res.status(), await res.text()).toBe(200);
 }
 
+/**
+ * Adds someone to the workspace the admin's page is signed in to, by invite. The accept
+ * call uses its own request context: it sets a session cookie for the new person.
+ */
+export async function joinTeam(
+  admin: Page,
+  outside: APIRequestContext,
+  label: string,
+  role: "admin" | "viewer",
+): Promise<Account> {
+  const account = { email: uniqueEmail(label), password: PASSWORD };
+  const invited = await admin.request.post(`${GATEWAY_URL}/team/invites`, {
+    data: { email: account.email, role },
+  });
+  expect(invited.status(), await invited.text()).toBe(201);
+  const { token } = await invited.json();
+  const accepted = await outside.post(`${GATEWAY_URL}/auth/link/accept`, {
+    data: { token, password: account.password },
+  });
+  expect(accepted.status(), await accepted.text()).toBe(200);
+  return account;
+}
+
 export async function tenantIdOf(page: Page): Promise<string> {
   const res = await page.request.get(`${GATEWAY_URL}/auth/me`);
   return (await res.json()).user.tenantId;

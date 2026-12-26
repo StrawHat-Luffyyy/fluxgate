@@ -84,6 +84,10 @@ test.describe("signup and login", () => {
     ];
     for (const next of attempts) await signInWith(next, `${FRONTEND_URL}/overview`);
 
+    // On this site, but its path is //evil.example.com, which must not be used alone. Next
+    // then removes the double slash.
+    await signInWith("/.//evil.example.com", `${FRONTEND_URL}/evil.example.com`);
+
     // A real path, with its query, still works.
     await signInWith(encodeURIComponent("/overview?range=7d"), `${FRONTEND_URL}/overview?range=7d`);
   });

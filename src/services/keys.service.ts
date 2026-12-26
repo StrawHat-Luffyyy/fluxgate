@@ -6,6 +6,7 @@ import { createChildLogger } from "../lib/logger.js";
 import { apiKeyCacheKey } from "../middleware/auth.js";
 import { cacheDel } from "../redis/cache.js";
 import { generateApiKey } from "../utils/crypto.js";
+import { recordAudit, type Actor } from "./audit.service.js";
 
 const log = createChildLogger("keys-service");
 
@@ -35,36 +36,46 @@ const expiryFrom = (days?: number) =>
   days ? new Date(Date.now() + days * 24 * 60 * 60 * 1000) : null;
 
 /** The raw key is returned once, here, and is not recoverable afterwards. */
-export async function createApiKey(tenantId: string, input: CreateKeyInput) {
+export async function createApiKey(actor: Actor, input: CreateKeyInput) {
+  const { tenantId } = actor;
   const { rawKey, hash, hint } = generateApiKey();
-  const [key] = await db
-    .insert(apiKeys)
-    .values({
-      tenantId,
-      name: input.name,
-      keyHash: hash,
-      hint,
-      expiresAt: expiryFrom(input.expiresInDays),
-    })
-    .returning(publicColumns);
+  const key = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(apiKeys)
+      .values({
+        tenantId,
+        name: input.name,
+        keyHash: hash,
+        hint,
+        expiresAt: expiryFrom(input.expiresInDays),
+      })
+      .returning(publicColumns);
+    await recordAudit(tx, actor, "key.created", created.id, { name: created.name, hint });
+    return created;
+  });
 
   log.info({ tenantId, keyId: key.id, hint }, "API key created");
   return { key, rawKey };
 }
 
-export async function revokeApiKey(tenantId: string, keyId: string) {
-  const [key] = await db
-    .update(apiKeys)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(apiKeys.id, keyId),
-        eq(apiKeys.tenantId, tenantId),
-        isNull(apiKeys.revokedAt),
-      ),
-    )
-    .returning({ ...publicColumns, keyHash: apiKeys.keyHash });
-  if (!key) throw AppError.notFound("Active API key not found");
+export async function revokeApiKey(actor: Actor, keyId: string) {
+  const { tenantId } = actor;
+  const key = await db.transaction(async (tx) => {
+    const [revoked] = await tx
+      .update(apiKeys)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(apiKeys.id, keyId),
+          eq(apiKeys.tenantId, tenantId),
+          isNull(apiKeys.revokedAt),
+        ),
+      )
+      .returning({ ...publicColumns, keyHash: apiKeys.keyHash });
+    if (!revoked) throw AppError.notFound("Active API key not found");
+    await recordAudit(tx, actor, "key.revoked", keyId, { name: revoked.name, hint: revoked.hint });
+    return revoked;
+  });
 
   const { keyHash, ...publicKey } = key;
   await cacheDel(apiKeyCacheKey(keyHash));
@@ -73,7 +84,8 @@ export async function revokeApiKey(tenantId: string, keyId: string) {
 }
 
 /** Replaces a key atomically: the old one stops working as the new one appears. */
-export async function rotateApiKey(tenantId: string, keyId: string) {
+export async function rotateApiKey(actor: Actor, keyId: string) {
+  const { tenantId } = actor;
   const { rawKey, hash, hint } = generateApiKey();
 
   const { oldHash, key } = await db.transaction(async (tx) => {
@@ -100,6 +112,7 @@ export async function rotateApiKey(tenantId: string, keyId: string) {
         expiresAt: old.expiresAt,
       })
       .returning(publicColumns);
+    await recordAudit(tx, actor, "key.rotated", keyId, { name: old.name, newKeyId: created.id, hint });
     return { oldHash: old.keyHash, key: created };
   });
 

@@ -47,7 +47,7 @@ anomaliesRouter.get("/", requiredRole("viewer"), async (c) => {
 anomaliesRouter.patch("/:id", requiredRole("admin"), async (c) => {
   const input = await parseBody(c, z.object({ status }));
   const anomaly = await updateAnomalyStatus(
-    c.get("tenantId"),
+    c.get("actor"),
     parseId(c.req.param("id"), "Anomaly"),
     input.status,
   );

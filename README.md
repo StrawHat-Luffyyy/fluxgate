@@ -58,7 +58,7 @@ flowchart LR
 
 ### What happens to a request
 
-1. **Auth** hashes the bearer key and looks it up, caching for 60 seconds in Redis. With no database and no cache it answers 503: it fails closed.
+1. **Auth** hashes the bearer key and looks it up, trusting a cached answer from Redis for 60 seconds. With no database and no fresh cache it answers 503: it fails closed. Unknown keys are cached too, and an address that keeps trying them gets a 429, so guessing does not reach the database.
 2. **Telemetry** wraps everything after auth, so 429s and upstream failures are recorded too. It emits after the response body finishes, and never awaits I/O.
 3. **Rate limit** runs a Lua script in Redis with one bucket per tenant, using Redis time so gateway clocks do not matter. The tenant's algorithm and limits come from Postgres, cached in process and in Redis. A Redis error lets the request through, with `X-RateLimit-Fallback: fail-open`.
 4. **Proxy** resolves the first path segment to the tenant's route. The target goes through `guardedFetch`, which checks addresses at connection time, so DNS rebinding does not get past it, and never follows redirects. The API key and session cookie are not forwarded.
@@ -69,12 +69,13 @@ One request ID and trace ID follow this whole path through the logs of every pro
 
 ## Features
 
-- **Tenancy:** signup creates a tenant. Admins and viewers have enforced roles. Tests in `tests/integration/tenant-isolation.test.ts` prove that cross-tenant access fails.
+- **Tenancy:** signup creates a tenant. Admins invite others by single-use link, and each person sets their own password. Admins and viewers have enforced roles. Tests in `tests/integration/tenant-isolation.test.ts` prove that cross-tenant access fails.
 - **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once.
 - **Rate limiting:** token bucket, leaky bucket or sliding window, chosen per tenant.
 - **Analytics:** traffic, p50/p95/p99 latency, error rate, rate-limit hits, top routes and top consumers, from real request logs.
 - **Anomaly detection:** Isolation Forest with SHAP attribution, plus a range guard, with triage status in the dashboard.
-- **Webhooks:** per-tenant endpoints with HMAC signatures, encrypted secrets, retries, a dead state, manual retry and a delivery log.
+- **Webhooks:** per-tenant endpoints with HMAC signatures, encrypted secrets that rotate without downtime, retries, a dead state, manual retry and a delivery log.
+- **Account security:** sessions that can be listed and ended at once, password change and admin-issued reset links, login throttles per address and per account, and an audit log of every change, at `GET /audit`.
 - **Operations:** liveness and readiness endpoints, graceful shutdown, structured logs with trace IDs, Prometheus metrics, a provisioned Grafana dashboard, and non-root images with healthchecks.
 - **Dashboard:** every feature above, with light and dark themes, and role-aware actions.
 
@@ -127,10 +128,10 @@ The reasoning is in `docs/adr/`.
 - **Analytics query raw rows,** which will slow down as volume grows. Rollups would be needed at high volume.
 - **No per-tenant alert throttling,** so a tenant whose traffic is all anomalous gets one webhook per request.
 - **Signup reveals whether an email exists,** through a 409.
-- **Logging out clears the cookie but does not revoke the token,** which stays valid for up to 24 hours. Webhook secrets are shown once and cannot be rotated without recreating the endpoint.
+- **The audit log has no dashboard screen yet.** It is planned for Phase 4 of the [plan](docs/IMPROVEMENT_PLAN.md).
 - **API error bodies are not uniform yet:** middleware and services differ slightly. The OpenAPI spec documents both shapes.
 - **Browser preflight requests to `/gateway` get a 401,** so calling the gateway directly from a browser does not work.
-- **Dashboard and API must share a site,** because the session cookie is `SameSite=strict`. There is no password reset or email invitation.
+- **Dashboard and API must share a site,** because the session cookie is `SameSite=strict`. The gateway sends no email, so an admin passes on invite and reset links. An only admin who forgets their password needs someone with database access.
 - **Not yet proven outside this machine:** see the [testing](#testing) section.
 
 ## API
@@ -154,9 +155,10 @@ The gateway validates these at startup (`src/config/env.ts`). If `NODE_ENV` is u
 | `JWT_SECRET` | dev value; **required in production** | Session signing, at least 32 characters |
 | `INTERNAL_ALERT_SECRET` | dev value; **required in production** | Alert HMAC, shared with `ai-service` |
 | `SECRETS_ENCRYPTION_KEY` | dev value; **required in production** | Encrypts webhook secrets |
+| `SECRETS_ENCRYPTION_PREVIOUS_KEYS` | none | Old encryption keys, comma-separated, during a rotation |
 | `METRICS_TOKEN` | none; **required in production** | Bearer token for `/metrics` |
 | `CORS_ORIGINS` | `http://localhost:3001` | Dashboard origins |
-| `COOKIE_SECURE` | `true` in production | Secure session cookie |
+| `COOKIE_SECURE` | `true` in production | Secure session cookie, named `__Host-Fluxgate_session`, and the HSTS header |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and inbound `traceparent`. Set only behind a proxy you run |
 | `ALLOW_PRIVATE_TARGETS` | `false` | Turns off SSRF protection. Refused in production unless `FLUXGATE_DEMO_MODE=true` |
 | `UPSTREAM_TIMEOUT_MS` | `30000` | Upstream timeout |
@@ -167,6 +169,16 @@ The gateway validates these at startup (`src/config/env.ts`). If `NODE_ENV` is u
 | `SENTRY_DSN` | none | Sentry |
 
 The dashboard reads `NEXT_PUBLIC_API_URL` at build time. The consumer's settings are in `ai-service/settings.py` and `ai-service/README.md`.
+
+### Rotating secrets
+
+**The encryption key.** Nothing stops working at any step.
+
+1. Move the current `SECRETS_ENCRYPTION_KEY` to `SECRETS_ENCRYPTION_PREVIOUS_KEYS`, set a new one, and deploy every instance.
+2. Run `pnpm secrets:reencrypt` with the same variables. It prints how many secrets it changed, and is safe to run again.
+3. Remove `SECRETS_ENCRYPTION_PREVIOUS_KEYS` and deploy.
+
+**A webhook signing secret.** Rotate it on the Webhooks page. For 24 hours, each request carries one `v1` value for the new secret and one for the old, as `t=<unix>,v1=<hex>,v1=<hex>`. A receiver must accept the request if any `v1` matches. One that reads only the first keeps failing until it has the new secret.
 
 ## Development
 

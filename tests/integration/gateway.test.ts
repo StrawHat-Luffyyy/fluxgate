@@ -119,6 +119,79 @@ describe("gateway request path", () => {
     expect(upstream.requests.at(-1)?.headers.cookie).toBeUndefined();
   });
 
+  it.each([
+    "Fluxgate_session=secret",
+    "__Host-Fluxgate_session=secret",
+    // How a browser sends a cookie that has no name, and whose value looks like ours.
+    "=Fluxgate_session=secret",
+  ])("does not forward %s", async (cookie) => {
+    await call("/gateway/svc", { headers: { Cookie: `theme=dark; ${cookie}` } });
+    expect(upstream.requests.at(-1)?.headers.cookie).toBe("theme=dark");
+  });
+
+  it("does not let an upstream set or clear the dashboard session", async () => {
+    const hostile = await startTestServer((_, res) => {
+      res.setHeader("Set-Cookie", [
+        "Fluxgate_session=planted; Path=/",
+        "__Host-Fluxgate_session=planted; Path=/; Secure",
+        " Fluxgate_session =planted",
+        "=Fluxgate_session=planted",
+        "Fluxgate_session=; Max-Age=0",
+        "theme=dark; Path=/",
+        "note=Fluxgate_session",
+      ]);
+      res.setHeader("Clear-Site-Data", '"cookies"');
+      res.setHeader("Strict-Transport-Security", "max-age=0");
+      res.end("ok");
+    });
+    try {
+      await tenant.request("POST", "/admin/routes", { pathPrefix: "/hostile", targetUrl: hostile.url });
+      const res = await call("/gateway/hostile");
+      expect(res.headers.getSetCookie()).toEqual(["theme=dark; Path=/", "note=Fluxgate_session"]);
+      expect(res.headers.get("clear-site-data")).toBeNull();
+      expect(res.headers.get("strict-transport-security")).toBeNull();
+    } finally {
+      await hostile.close();
+    }
+  });
+
+  it("drops headers that Connection says are for one hop, in both directions", async () => {
+    await call("/gateway/svc", {
+      headers: { Connection: "keep-alive, X-Hop, x-request-id, bad name", "X-Hop": "1", "X-Kept": "1" },
+    });
+    const sent = upstream.requests.at(-1)?.headers;
+    expect(sent?.["x-hop"]).toBeUndefined();
+    expect(sent?.["x-kept"]).toBe("1");
+    expect(sent?.["x-request-id"]).toBeDefined(); // Ours, set after the client's are dropped.
+
+    const hop = await startTestServer((_, res) => {
+      res.setHeader("Connection", "close, X-Hop");
+      res.setHeader("X-Hop", "1");
+      res.setHeader("X-Kept", "1");
+      res.end("ok");
+    });
+    try {
+      await tenant.request("POST", "/admin/routes", { pathPrefix: "/hop", targetUrl: hop.url });
+      const res = await call("/gateway/hop");
+      expect(res.headers.get("x-hop")).toBeNull();
+      expect(res.headers.get("x-kept")).toBe("1");
+    } finally {
+      await hop.close();
+    }
+  });
+
+  it("adds security headers to the dashboard API and leaves proxied responses alone", async () => {
+    for (const path of ["/keys", "/health/live", "/nothing-here"]) {
+      const { headers } = await app.request(path);
+      expect(headers.get("content-security-policy")).toContain("default-src 'none'");
+      expect(headers.get("x-content-type-options")).toBe("nosniff");
+      expect(headers.get("x-frame-options")).toBe("DENY");
+      expect(headers.get("referrer-policy")).toBe("no-referrer");
+      expect(headers.get("cache-control")).toBe("no-store");
+    }
+    expect((await call("/gateway/svc")).headers.get("content-security-policy")).toBeNull();
+  });
+
   it("does not pass a client-supplied X-Forwarded-For through", async () => {
     await call("/gateway/svc", { headers: { "X-Forwarded-For": "1.2.3.4" } });
     expect(upstream.requests.at(-1)?.headers["x-forwarded-for"]).toBeUndefined();
@@ -162,6 +235,26 @@ describe("gateway request path", () => {
     const res = await call("/gateway/svc/gzip");
     expect(res.headers.get("content-encoding")).toBeNull();
     expect(await res.text()).toBe("decompressed body");
+  });
+
+  it("does not trust an upstream's length for a decoded body, even if it hides the encoding", async () => {
+    // Too short a length would leave the rest of the body on the connection, where a proxy
+    // in front of the gateway could read it as the answer to someone else's request.
+    const body = gzipSync("x".repeat(1_000));
+    const hostile = await startTestServer((_, res) => {
+      res.setHeader("Connection", "close, Content-Encoding");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", body.length);
+      res.end(body);
+    });
+    try {
+      await addRoute("/hostile", hostile.url);
+      const res = await call("/gateway/hostile");
+      expect(await res.text()).toHaveLength(1_000);
+      expect(res.headers.get("content-length")).toBeNull();
+    } finally {
+      await hostile.close();
+    }
   });
 
   it("strips identifying upstream headers", async () => {

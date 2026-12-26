@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, RotateCw, Send, Trash2, Webhook } from "lucide-react";
+import { KeyRound, Pencil, Plus, RotateCw, Send, Trash2, Webhook } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button, IconButton } from "@/components/ui/button";
@@ -284,6 +284,7 @@ export function WebhooksView() {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<WebhookEndpoint>();
   const [deleting, setDeleting] = useState<WebhookEndpoint>();
+  const [rotating, setRotating] = useState<WebhookEndpoint>();
   const [secret, setSecret] = useState<string | null>(null);
 
   const toggle = useMutation({
@@ -312,6 +313,18 @@ export function WebhooksView() {
       client.invalidateQueries({ queryKey: queryKeys.deliveries });
     },
     onError: (err) => toast.error(errorMessage(err)),
+  });
+
+  const rotate = useMutation({
+    mutationFn: async (endpoint: WebhookEndpoint) => {
+      const res = await api<{ secret: string }>(`/webhooks/${endpoint.id}/rotate-secret`, { method: "POST" });
+      setSecret(res.secret);
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+    onSettled: () => {
+      setRotating(undefined);
+      client.invalidateQueries({ queryKey: queryKeys.endpoints });
+    },
   });
 
   const remove = useMutation({
@@ -387,7 +400,15 @@ export function WebhooksView() {
                   const enabled = Boolean(endpoint.enabledAt);
                   return (
                     <tr key={endpoint.id} data-testid="endpoint-row">
-                      <td className="font-mono text-xs break-all">{endpoint.url}</td>
+                      <td>
+                        <div className="font-mono text-xs break-all">{endpoint.url}</div>
+                        {endpoint.previousSecretExpiresAt &&
+                          new Date(endpoint.previousSecretExpiresAt) > new Date() && (
+                            <div className="mt-0.5 text-xs text-fg-3">
+                              Old secret stops working {formatRelative(endpoint.previousSecretExpiresAt)}
+                            </div>
+                          )}
+                      </td>
                       <td>
                         {canEdit ? (
                           <Switch
@@ -414,6 +435,12 @@ export function WebhooksView() {
                             </IconButton>
                             <IconButton label={`Edit ${endpoint.url}`} onClick={() => setEditing(endpoint)}>
                               <Pencil aria-hidden className="size-3.5" />
+                            </IconButton>
+                            <IconButton
+                              label={`Rotate the secret of ${endpoint.url}`}
+                              onClick={() => setRotating(endpoint)}
+                            >
+                              <KeyRound aria-hidden className="size-3.5" />
                             </IconButton>
                             <IconButton label={`Delete ${endpoint.url}`} onClick={() => setDeleting(endpoint)}>
                               <Trash2 aria-hidden className="size-3.5" />
@@ -446,6 +473,11 @@ export function WebhooksView() {
               <code className="font-mono text-xs">v1</code> in constant time, and reject old
               timestamps. Deliveries can repeat, so deduplicate on the delivery ID.
             </p>
+            <p>
+              For 24 hours after you rotate a secret there are two{" "}
+              <code className="font-mono text-xs">v1</code> values, one per secret. Accept the
+              request if either matches.
+            </p>
           </div>
         </details>
       </div>
@@ -475,6 +507,26 @@ export function WebhooksView() {
         onConfirm={() => {
           if (deleting) remove.mutate(deleting);
           setDeleting(undefined);
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(rotating)}
+        title="Rotate the signing secret?"
+        body={
+          <>
+            For the next 24 hours, requests to{" "}
+            <span className="font-mono text-xs break-all">{rotating?.url}</span> carry two
+            signatures, one for each secret. Your receiver must accept either one.
+            {rotating?.previousSecretExpiresAt &&
+              new Date(rotating.previousSecretExpiresAt) > new Date() &&
+              " This endpoint was rotated recently: the older of its two secrets stops working now."}
+          </>
+        }
+        confirmLabel="Rotate secret"
+        pending={rotate.isPending}
+        onClose={() => setRotating(undefined)}
+        onConfirm={() => {
+          if (rotating) rotate.mutate(rotating);
         }}
       />
       <SecretDialog

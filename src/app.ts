@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { createMiddleware } from "hono/factory";
 import { context as otelContext, propagation } from "@opentelemetry/api";
-import { env } from "./config/env.js";
+import { cookieSecure, env } from "./config/env.js";
 import { createChildLogger } from "./lib/logger.js";
 import { createRequestContext, runWithRequestContext } from "./lib/requestContext.js";
 import { errorHandler } from "./middleware/errorHandler.js";
@@ -12,6 +12,7 @@ import { metricsMiddleware, register } from "./monitoring/metrics.js";
 import adminRouter from "./routes/admin.js";
 import analyticsRouter from "./routes/analytics.js";
 import anomaliesRouter from "./routes/anomalies.js";
+import auditRouter from "./routes/audit.js";
 import authRouter from "./routes/auth.js";
 import gatewayRouter from "./routes/gateway.js";
 import healthRouter from "./routes/health.js";
@@ -44,6 +45,25 @@ const dashboardCors = cors({
 app.use("*", async (c, next) => {
   if (c.req.path.startsWith("/gateway")) return next();
   return dashboardCors(c, next);
+});
+
+// This API only ever returns JSON, so a browser should do nothing with a response except
+// hand it to the dashboard. Proxied responses are the upstream's own.
+const API_HEADERS: Record<string, string> = {
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  // Some responses hold a secret that is shown once.
+  "Cache-Control": "no-store",
+  // Only where HTTPS is certain: over plain HTTP a browser ignores it, and local
+  // development must not be upgraded.
+  ...(cookieSecure ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+};
+app.use("*", async (c, next) => {
+  await next();
+  if (c.req.path.startsWith("/gateway")) return;
+  for (const [name, value] of Object.entries(API_HEADERS)) c.res.headers.set(name, value);
 });
 
 // Always generated here, never accepted from the client: anomalies are unique per
@@ -122,6 +142,7 @@ app.route("/admin", adminRouter);
 app.route("/webhooks", webhooksRouter);
 app.route("/analytics", analyticsRouter);
 app.route("/anomalies", anomaliesRouter);
+app.route("/audit", auditRouter);
 app.route("/internal", internalRouter);
 app.route("/gateway", gatewayRouter);
 

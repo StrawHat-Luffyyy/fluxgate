@@ -3,7 +3,7 @@ import { Worker } from "bullmq";
 import { eq } from "drizzle-orm";
 import app from "../../src/app.js";
 import { db } from "../../src/db/index.js";
-import { webhookDeliveries } from "../../src/db/schema.js";
+import { webhookDeliveries, webhookEndpoints } from "../../src/db/schema.js";
 import { signPayload, verifySignature } from "../../src/lib/signature.js";
 import { workerConnection } from "../../src/queue/connection.js";
 import { closeWebhookQueue, getWebhookQueue, WEBHOOK_QUEUE } from "../../src/queue/webhookQueue.js";
@@ -144,6 +144,27 @@ describe("webhook delivery", () => {
     const parsed = JSON.parse(request.body) as { type: string; data: { topFeature: string } };
     expect(parsed.type).toBe("anomaly.detected");
     expect(parsed.data.topFeature).toBe("latencyMs");
+  });
+
+  it("signs with the old and the new secret after a rotation, until the old one expires", async () => {
+    const { endpoint, secret: old } = await createEndpoint();
+    const res = await tenant.request("POST", `/webhooks/${endpoint.id}/rotate-secret`);
+    const { secret } = (await res.json()) as { secret: string };
+    expect(secret).not.toBe(old);
+
+    const nextRequest = async (index: number) => {
+      await tenant.request("POST", `/webhooks/${endpoint.id}/test`);
+      await waitFor(async () => receiver.requests.length > index);
+      const { headers, body } = receiver.requests[index];
+      const signature = headers["x-fluxgate-signature"] as string;
+      return (key: string) => verifySignature(signature, key, body);
+    };
+    const during = await nextRequest(0);
+    expect([during(secret), during(old), during("other")]).toEqual([true, true, false]);
+
+    await db.update(webhookEndpoints).set({ previousSecretExpiresAt: new Date(Date.now() - 1) });
+    const after = await nextRequest(1);
+    expect([after(secret), after(old)]).toEqual([true, false]);
   });
 
   it("stores the secret encrypted, not in plaintext", async () => {

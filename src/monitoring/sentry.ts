@@ -15,6 +15,12 @@ export const initSentry = () => {
     environment: env.NODE_ENV,
     tracesSampleRate: env.NODE_ENV === "production" ? 0.1 : 1.0, // Adjust the sample rate based on the environment
     attachStacktrace: true,
+    // Sentry attaches the whole request by default: API keys, session cookies, passwords,
+    // link tokens and tenants' own traffic. The method and URL still go.
+    integrations: [
+      Sentry.httpIntegration({ maxIncomingRequestBodySize: "none" }),
+      Sentry.requestDataIntegration({ include: { headers: false, cookies: false, data: false } }),
+    ],
   });
 
   log.info("Sentry exception monitoring activated");

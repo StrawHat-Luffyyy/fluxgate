@@ -1,0 +1,38 @@
+version: 2
+
+# One grouped pull request a week for each ecosystem, and one per major version. Waiting a
+# week lets a compromised release be noticed. Security updates do not wait.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /ai-service
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore:
+      # The model files only load with the versions that wrote them. These change with
+      # a retraining, not on their own.
+      - dependency-name: scikit-learn
+      - dependency-name: numpy
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/, /frontend, /ai-service]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }

@@ -14,8 +14,8 @@ For each component: the problem, the design choice, the trade-off, and how it fa
 ## Auth and tenancy
 
 - **Problem:** two kinds of caller, both of which must only ever see their own tenant's data.
-- **Choice:** SHA-256 hashed API keys for traffic (high-entropy keys, so a fast hash is correct, and bcrypt would cost every request). Session JWT in an HttpOnly cookie for the dashboard, with role and tenant re-read from the database on each request, so demotion applies immediately.
-- **Trade-off:** that database read costs a query per dashboard request, in exchange for instant revocation. API key lookups are cached for 60 seconds, so a revoked key is explicitly evicted, and a Redis failure during that could leave a short window.
+- **Choice:** SHA-256 hashed API keys for traffic (high-entropy keys, so a fast hash is correct, and bcrypt would cost every request). Session JWT in an HttpOnly cookie for the dashboard. It names a row in `sessions`, read with the role and tenant on each request, so logout, removal and demotion apply immediately.
+- **Trade-off:** that database read costs a query per dashboard request, in exchange for instant revocation. A cached API key is trusted for 60 seconds, so a revoked key is explicitly evicted, and a Redis failure during that could leave a short window.
 - **Failure:** no database and no cache gives 503. Auth fails closed, the opposite of the limiter, and you should be able to explain why they differ.
 - **Found in audit:** the original `/auth/register` accepted `tenantId` and `role` from the body, so anyone could become admin of any tenant. `/tenants` had no auth.
 
@@ -74,7 +74,7 @@ For each component: the problem, the design choice, the trade-off, and how it fa
 ## Dashboard
 
 - **Problem:** the old UI used few of the real endpoints.
-- **Choice:** static shells with client data fetching, because all data sits behind the session cookie. Native `<dialog>`, hand-built components, and no fake data: an empty state is what shows when data is absent.
+- **Choice:** page shells with client data fetching, because all data sits behind the session cookie. Native `<dialog>`, hand-built components, and no fake data: an empty state is what shows when data is absent.
 - **Trade-off:** a signed-out visitor briefly sees the empty shell. Role gating in the UI is only a convenience: the API enforces it.
 - **Found in review:** an open redirect through a tab character in `next`, since URL parsers strip tabs and turn `/<TAB>/evil` into `//evil`. The fix is to parse the URL and compare origins, not prefix-check strings.
 

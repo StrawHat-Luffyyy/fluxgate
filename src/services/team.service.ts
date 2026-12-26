@@ -1,13 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { users } from "../db/schema.js";
+import { accountLinks, users } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
-import { createChildLogger } from "../lib/logger.js";
-import { isUniqueViolation } from "../lib/validate.js";
 import type { Role } from "../middleware/rbac.js";
-import { hashPassword, normalizeEmail } from "./auth.service.js";
-
-const log = createChildLogger("team-service");
+import { recordAudit, type Actor, type Tx } from "./audit.service.js";
 
 const publicColumns = {
   id: users.id,
@@ -15,8 +11,6 @@ const publicColumns = {
   role: users.role,
   createdAt: users.createdAt,
 };
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * Locks the tenant's admin rows, so two concurrent demotions cannot each see the
@@ -40,51 +34,32 @@ export const listMembers = (tenantId: string) =>
     .where(eq(users.tenantId, tenantId))
     .orderBy(users.createdAt);
 
-export async function createMember(
-  tenantId: string,
-  input: { email: string; password: string; role: Role },
-) {
-  const passwordHash = await hashPassword(input.password);
-  try {
-    const [member] = await db
-      .insert(users)
-      .values({
-        tenantId,
-        email: normalizeEmail(input.email),
-        passwordHash,
-        role: input.role,
-      })
-      .returning(publicColumns);
-    log.info({ tenantId, userId: member.id, role: member.role }, "Team member added");
-    return member;
-  } catch (err) {
-    if (isUniqueViolation(err)) {
-      throw AppError.conflict("An account with this email already exists", "USER_EXISTS");
-    }
-    throw err;
-  }
-}
-
-export async function updateMemberRole(tenantId: string, userId: string, role: Role) {
+export async function updateMemberRole(actor: Actor, userId: string, role: Role) {
   return db.transaction(async (tx) => {
-    if (role !== "admin") await assertNotLastAdmin(tx, tenantId, userId);
-    const [member] = await tx
-      .update(users)
-      .set({ role })
-      .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
-      .returning(publicColumns);
+    if (role !== "admin") await assertNotLastAdmin(tx, actor.tenantId, userId);
+    const own = and(eq(users.id, userId), eq(users.tenantId, actor.tenantId));
+    const [before] = await tx.select({ role: users.role }).from(users).where(own).for("update");
+    const [member] = await tx.update(users).set({ role }).where(own).returning(publicColumns);
     if (!member) throw AppError.notFound("Team member not found");
+    // Links they made as an admin must not outlive the role that allowed them.
+    if (role !== "admin") await tx.delete(accountLinks).where(eq(accountLinks.createdBy, userId));
+    await recordAudit(tx, actor, "member.role_changed", userId, {
+      email: member.email,
+      from: before.role,
+      to: role,
+    });
     return member;
   });
 }
 
-export async function removeMember(tenantId: string, userId: string) {
+export async function removeMember(actor: Actor, userId: string) {
   await db.transaction(async (tx) => {
-    await assertNotLastAdmin(tx, tenantId, userId);
-    const removed = await tx
+    await assertNotLastAdmin(tx, actor.tenantId, userId);
+    const [removed] = await tx
       .delete(users)
-      .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
-      .returning({ id: users.id });
-    if (removed.length === 0) throw AppError.notFound("Team member not found");
+      .where(and(eq(users.id, userId), eq(users.tenantId, actor.tenantId)))
+      .returning({ email: users.email });
+    if (!removed) throw AppError.notFound("Team member not found");
+    await recordAudit(tx, actor, "member.removed", userId, { email: removed.email });
   });
 }

@@ -65,6 +65,82 @@ export const users = pgTable("users", {
   role: roleEnum("role").notNull().default("viewer"),
 }, (table) => [index("users_tenant_idx").on(table.tenantId)]);
 
+// One row per signed-in browser. Deleting it ends that session on its next request.
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    ip: text("ip"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("sessions_user_idx").on(table.userId),
+    index("sessions_expires_idx").on(table.expiresAt),
+  ],
+);
+
+export const accountLinkKindEnum = pgEnum("account_link_kind", ["invite", "password_reset"]);
+
+// Single-use links that let someone set their own password. Only a hash of the token
+// is stored, and using a link deletes its row.
+export const accountLinks = pgTable(
+  "account_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .references(() => tenants.id, { onDelete: "cascade" })
+      .notNull(),
+    kind: accountLinkKindEnum("kind").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    email: text("email").notNull(),
+    role: roleEnum("role").notNull(),
+    // The account a reset is for. Null for an invite, which has no account yet.
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    // Cascades, so an admin who is removed cannot come back through their own invite.
+    createdBy: uuid("created_by")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    // A new link for the same person replaces the old one.
+    uniqueIndex("account_links_tenant_kind_email_idx").on(table.tenantId, table.kind, table.email),
+    index("account_links_created_by_idx").on(table.createdBy),
+    index("account_links_user_idx").on(table.userId),
+  ],
+);
+
+// Who changed what. Written in the same transaction as the change, and never updated.
+export const auditEvents = pgTable(
+  "audit_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .references(() => tenants.id, { onDelete: "cascade" })
+      .notNull(),
+    // No foreign key, and the email is a copy: the record must outlive the account.
+    actorId: uuid("actor_id").notNull(),
+    actorEmail: text("actor_email").notNull(),
+    action: text("action").notNull(),
+    targetId: text("target_id"),
+    details: jsonb("details").notNull().default({}),
+    ip: text("ip"),
+    requestId: text("request_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("audit_events_tenant_created_idx").on(table.tenantId, table.createdAt),
+    index("audit_events_created_idx").on(table.createdAt),
+  ],
+);
+
 export const webhookEndpoints = pgTable(
   "webhook_endpoints",
   {
@@ -75,6 +151,9 @@ export const webhookEndpoints = pgTable(
     url: text("url").notNull(),
     // AES-256-GCM ciphertext: see lib/secretBox.ts.
     encryptedSecret: text("encrypted_secret").notNull(),
+    // After a rotation, payloads are signed with both secrets until this expires.
+    previousEncryptedSecret: text("previous_encrypted_secret"),
+    previousSecretExpiresAt: timestamp("previous_secret_expires_at", { withTimezone: true }),
     enabledAt: timestamp("enabled_at", { withTimezone: true }).defaultNow(), // null means disabled
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
