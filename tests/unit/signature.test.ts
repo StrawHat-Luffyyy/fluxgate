@@ -31,6 +31,13 @@ describe("signPayload / verifySignature", () => {
     expect(verifySignature(signature, SECRET, "body", 300, 1699999699)).toBe(false);
   });
 
+  it("verifies with either secret while one is being rotated", () => {
+    const signature = signPayload(["new-secret", "old-secret"], "body");
+    expect(verifySignature(signature, "new-secret", "body")).toBe(true);
+    expect(verifySignature(signature, "old-secret", "body")).toBe(true);
+    expect(verifySignature(signature, "other", "body")).toBe(false);
+  });
+
   it.each([undefined, "", "garbage", "t=abc,v1=def", "t=1700000000", "v1=abcd", "t=1700000000,v1="])(
     "rejects malformed header %s",
     (header) => {
@@ -48,8 +55,9 @@ describe("secretBox", () => {
   });
 
   it("rejects tampered ciphertext", () => {
-    const raw = Buffer.from(encryptSecret("whsec_abc"), "base64");
+    const [id, encoded] = encryptSecret("whsec_abc").split(".");
+    const raw = Buffer.from(encoded, "base64");
     raw[raw.length - 1] ^= 1;
-    expect(() => decryptSecret(raw.toString("base64"))).toThrow();
+    expect(() => decryptSecret(`${id}.${raw.toString("base64")}`)).toThrow();
   });
 });

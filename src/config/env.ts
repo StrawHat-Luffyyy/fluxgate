@@ -43,6 +43,8 @@ const envSchema = z
     JWT_SECRET: z.string().min(32).default(DEV_JWT_SECRET),
     INTERNAL_ALERT_SECRET: z.string().min(16).default(DEV_ALERT_SECRET),
     SECRETS_ENCRYPTION_KEY: z.string().min(16).default(DEV_ENCRYPTION_KEY),
+    // Only for reading what they encrypted. See `pnpm secrets:reencrypt`.
+    SECRETS_ENCRYPTION_PREVIOUS_KEYS: z.string().default("").transform(csv),
     METRICS_TOKEN: z.string().min(16).optional(),
 
     CORS_ORIGINS: z.string().default("http://localhost:3001").transform(csv),
