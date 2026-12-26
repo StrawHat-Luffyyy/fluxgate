@@ -3,10 +3,12 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, API_BASE_URL, ApiError } from "./api";
 import type {
+  AccountSession,
   AnalyticsOverview,
   AnalyticsRange,
   ApiKey,
   GatewayRoute,
+  Invite,
   Me,
   RateLimitConfig,
   Readiness,
@@ -26,6 +28,8 @@ export const queryKeys = {
   endpoints: ["webhooks", "endpoints"] as const,
   deliveries: ["webhooks", "deliveries"] as const,
   team: ["team"] as const,
+  invites: ["team", "invites"] as const,
+  sessions: ["sessions"] as const,
   health: ["health"] as const,
 };
 
@@ -93,6 +97,22 @@ export const useTeam = () =>
     queryKey: queryKeys.team,
     queryFn: ({ signal }) =>
       api<{ members: TeamMember[] }>("/team", { signal }).then((r) => r.members),
+  });
+
+/** The gateway lists these for admins only, so a viewer must not ask. */
+export const useInvites = (enabled: boolean) =>
+  useQuery({
+    queryKey: queryKeys.invites,
+    queryFn: ({ signal }) =>
+      api<{ invites: Invite[] }>("/team/invites", { signal }).then((r) => r.invites),
+    enabled,
+  });
+
+export const useSessions = () =>
+  useQuery({
+    queryKey: queryKeys.sessions,
+    queryFn: ({ signal }) =>
+      api<{ sessions: AccountSession[] }>("/auth/sessions", { signal }).then((r) => r.sessions),
   });
 
 /** Only used for the indicator in the navigation: is at least one anomaly open? */

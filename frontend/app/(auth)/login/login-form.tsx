@@ -19,7 +19,8 @@ const safeNext = (next: string | null) => {
   if (!next) return "/overview";
   try {
     const url = new URL(next, window.location.origin);
-    if (url.origin === window.location.origin) return url.pathname + url.search + url.hash;
+    // The whole URL: a path alone can start with "//", which would name another site.
+    if (url.origin === window.location.origin) return url.href;
   } catch {
     // Unparseable: fall through to the default.
   }

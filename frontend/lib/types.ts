@@ -111,6 +111,8 @@ export interface WebhookEndpoint {
   id: string;
   url: string;
   enabledAt: string | null;
+  /** After a rotation, the old secret also signs until then. */
+  previousSecretExpiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -134,6 +136,30 @@ export interface TeamMember {
   email: string;
   role: Role;
   createdAt: string;
+}
+
+export interface Invite {
+  id: string;
+  email: string;
+  role: Role;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** What an invite or reset link is for, shown to whoever opens it. */
+export interface AccountLink {
+  kind: "invite" | "password_reset";
+  email: string;
+  tenantName: string;
+}
+
+export interface AccountSession {
+  id: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  current: boolean;
 }
 
 export interface Readiness {

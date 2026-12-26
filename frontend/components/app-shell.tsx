@@ -4,6 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
   BellRing,
+  CircleUser,
   Gauge,
   KeyRound,
   LayoutDashboard,
@@ -47,7 +48,13 @@ const NAV: { heading?: string; items: { href: string; label: string; icon: Lucid
       { href: "/webhooks", label: "Webhooks", icon: Webhook },
     ],
   },
-  { heading: "Workspace", items: [{ href: "/team", label: "Team", icon: Users }] },
+  {
+    heading: "Workspace",
+    items: [
+      { href: "/team", label: "Team", icon: Users },
+      { href: "/account", label: "Account", icon: CircleUser },
+    ],
+  },
 ];
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {

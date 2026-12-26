@@ -11,7 +11,7 @@ import { useThemeChoice } from "@/lib/theme";
 const redirectOnExpiredSession = (err: unknown) => {
   if (!(err instanceof ApiError) || err.status !== 401) return;
   const { pathname, search } = window.location;
-  if (pathname === "/login" || pathname === "/signup") return;
+  if (["/login", "/signup", "/accept"].includes(pathname)) return;
   // A full navigation, so no cached data survives into another session.
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   window.location.assign(`/login?next=${encodeURIComponent(pathname + search)}`);

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { THEME_INIT_SCRIPT } from "@/lib/theme-script";
 import "./globals.css";
@@ -14,7 +15,9 @@ export const metadata: Metadata = {
     "Operate a multi-tenant API gateway: routes, keys, rate limits, anomalies and webhooks.",
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // Set by proxy.ts. Reading it also makes every page render per request, as a nonce needs.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     // data-theme is set by the inline script before React hydrates.
     <html
@@ -23,7 +26,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        {/* Browsers hide the nonce from scripts, which React would report as a mismatch. */}
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
+        />
       </head>
       <body suppressHydrationWarning>
         <Providers>{children}</Providers>

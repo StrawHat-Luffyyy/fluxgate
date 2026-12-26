@@ -4,8 +4,8 @@ import {
   expect,
   FOREST_MESSAGE,
   GATEWAY_URL,
+  joinTeam,
   logIn,
-  PASSWORD,
   postAlert,
   signUp,
   tenantIdOf,
@@ -13,7 +13,16 @@ import {
   uniqueEmail,
 } from "./support";
 
-const PAGES = ["/overview", "/routes", "/keys", "/rate-limit", "/anomalies", "/webhooks", "/team"];
+const PAGES = [
+  "/overview",
+  "/routes",
+  "/keys",
+  "/rate-limit",
+  "/anomalies",
+  "/webhooks",
+  "/team",
+  "/account",
+];
 
 /** A workspace with one of everything, so read-only rows can be checked for actions. */
 async function seedWorkspace(page: Page) {
@@ -24,6 +33,9 @@ async function seedWorkspace(page: Page) {
   await page.request.post(`${GATEWAY_URL}/keys`, { data: { name: "ci-runner" } });
   await page.request.post(`${GATEWAY_URL}/webhooks`, {
     data: { url: "http://127.0.0.1:9/hook" },
+  });
+  await page.request.post(`${GATEWAY_URL}/team/invites`, {
+    data: { email: uniqueEmail("pending"), role: "viewer" },
   });
   await postAlert(page.request, tenantId);
 }
@@ -36,13 +48,8 @@ test("a viewer sees the data but is offered no action the API would refuse", asy
   const admin = await browser.newPage();
   await logIn(admin, await signUp(request, "roles"));
   await seedWorkspace(admin);
-  const viewerEmail = uniqueEmail("viewer");
-  const created = await admin.request.post(`${GATEWAY_URL}/team`, {
-    data: { email: viewerEmail, password: PASSWORD, role: "viewer" },
-  });
-  expect(created.status()).toBe(201);
-
-  await logIn(page, { email: viewerEmail, password: PASSWORD });
+  const viewer = await joinTeam(admin, request, "viewer", "viewer");
+  await logIn(page, viewer);
 
   await page.goto("/routes");
   await expect(page.getByTestId("route-/orders")).toBeVisible();
@@ -71,9 +78,10 @@ test("a viewer sees the data but is offered no action the API would refuse", asy
   await expect(page.getByRole("button", { name: /Add endpoint|test event|Edit|Delete/ })).toHaveCount(0);
 
   await page.goto("/team");
-  await expect(page.getByTestId(`member-${viewerEmail}`)).toBeVisible();
-  await expect(page.getByRole("button", { name: /Add member|Remove/ })).toHaveCount(0);
+  await expect(page.getByTestId(`member-${viewer.email}`)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Invite|Reset|Remove/ })).toHaveCount(0);
   await expect(page.getByRole("combobox")).toHaveCount(0);
+  await expect(page.getByText("Pending invites")).toHaveCount(0);
 
   await admin.close();
 });
@@ -87,11 +95,7 @@ test.describe("demotion while the page is open", () => {
 
     const other = await browser.newPage();
     await logIn(other, first);
-    const secondEmail = uniqueEmail("promoter");
-    await other.request.post(`${GATEWAY_URL}/team`, {
-      data: { email: secondEmail, password: PASSWORD, role: "admin" },
-    });
-    await logIn(other, { email: secondEmail, password: PASSWORD });
+    await logIn(other, await joinTeam(other, request, "promoter", "admin"));
 
     await page.goto("/routes");
     await page.getByRole("button", { name: "Create your first route" }).click();
@@ -124,14 +128,9 @@ test.describe("last admin", () => {
     await page.goto("/team");
     await expect(page.getByLabel(`Role for ${account.email}`)).toBeDisabled();
 
-    await page.getByRole("button", { name: "Add member" }).click();
-    await page.getByLabel("Email").fill(uniqueEmail("second"));
-    await page.getByLabel("Password").fill(PASSWORD);
-    await page.getByLabel("Role", { exact: true }).selectOption("admin");
-    await page.getByRole("button", { name: "Add member" }).last().click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-
     // With a second admin it becomes available.
+    await joinTeam(page, request, "second", "admin");
+    await page.reload();
     await expect(page.getByLabel(`Role for ${account.email}`)).toBeEnabled();
   });
 });
@@ -211,9 +210,18 @@ test("the theme switcher follows the radio group keyboard pattern", async ({ pag
 });
 
 test.describe("signed out pages", () => {
-  test("have no serious accessibility violations", async ({ page }) => {
-    for (const path of ["/login", "/signup"]) {
+  test("have no serious accessibility violations", async ({ page, request, browser }) => {
+    const admin = await browser.newPage();
+    await logIn(admin, await signUp(request, "links"));
+    const invited = await admin.request.post(`${GATEWAY_URL}/team/invites`, {
+      data: { email: uniqueEmail("invited"), role: "viewer" },
+    });
+    const { token } = await invited.json();
+    await admin.close();
+
+    for (const path of ["/login", "/signup", "/accept", `/accept#${token}`]) {
       await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       const results = await new AxeBuilder({ page }).analyze();
       expect(
         results.violations.filter((v) => v.impact === "serious" || v.impact === "critical"),
