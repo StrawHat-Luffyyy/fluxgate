@@ -23,6 +23,7 @@ pnpm demo:reset                              # recreate the demo tenant; pnpm de
 pnpm exec tsc --noEmit                       # type check (src/ only: tests are not type-checked)
 pnpm build                                   # tsc to dist/
 pnpm db:generate                             # create a migration from src/db/schema.ts
+pnpm secrets:reencrypt                       # second step of rotating SECRETS_ENCRYPTION_KEY, see README
 pnpm --filter frontend dev --port 3001       # dashboard; CORS_ORIGINS defaults to :3001
 pnpm --filter frontend lint
 pnpm --filter frontend build
@@ -33,7 +34,7 @@ Python, run from inside `ai-service/`:
 
 ```bash
 python -m venv --system-site-packages .venv
-.venv/Scripts/pip install -r requirements.txt -r requirements-dev.txt
+.venv/Scripts/pip install -r requirements-dev.txt
 .venv/Scripts/python -m pytest
 .venv/Scripts/python train.py       # writes a new version under models/
 INTERNAL_ALERT_SECRET=... .venv/Scripts/python consumer.py
@@ -45,10 +46,10 @@ INTERNAL_ALERT_SECRET=... .venv/Scripts/python consumer.py
 
 `authMiddleware` → `telemetryMiddleware` → `rateLimiterMiddleware(resolveRateLimitConfig)` → `proxyHandler` (wired in `src/routes/gateway.ts`).
 
-1. **Auth** hashes the bearer API key and looks it up, cached 60s in Redis. Fails closed: no database and no cache gives 503.
+1. **Auth** hashes the bearer API key and looks it up. A cached answer is trusted for 60s and remembered for 24h, so that a known key is never counted as a failed attempt. Unknown keys are cached for 30s, and 100 failures a minute from one address give 429. Fails closed: no database and no fresh cache gives 503.
 2. **Telemetry** wraps everything after auth, so 429s and upstream failures are recorded. It emits after the response body finishes, and never awaits I/O.
 3. **Rate limit** runs a Lua script in Redis, using Redis time, with one bucket per tenant. Config is per tenant in `rate_limit_configs`, cached in process (5s) and in Redis (60s). Any Redis error fails open with `X-RateLimit-Fallback: fail-open`. This is deliberate.
-4. **Proxy** takes the first path segment after `/gateway` as the route prefix and resolves it through Redis, falling back to Postgres. All tenant-supplied URLs go through `guardedFetch` in `src/lib/ssrf.ts`, which checks addresses at connection time and never follows redirects. The API key and session cookie are not forwarded.
+4. **Proxy** takes the first path segment after `/gateway` as the route prefix and resolves it through Redis, falling back to Postgres. All tenant-supplied URLs go through `guardedFetch` in `src/lib/ssrf.ts`, which checks addresses at connection time and never follows redirects. The API key and session cookie are not forwarded, and an upstream cannot set our cookie.
 
 ### Telemetry and anomalies
 
@@ -61,9 +62,11 @@ INTERNAL_ALERT_SECRET=... .venv/Scripts/python consumer.py
 ### Auth
 
 - **API keys** (`middleware/auth.ts`): `Authorization: Bearer`, for proxied traffic.
-- **Dashboard sessions** (`middleware/dashBoardAuth.ts`): JWT in the HttpOnly `Fluxgate_session` cookie. Role and tenant are re-read from the database on each request.
+- **Dashboard sessions** (`middleware/dashBoardAuth.ts`): JWT in an HttpOnly cookie, `__Host-Fluxgate_session` when `COOKIE_SECURE` is on and `Fluxgate_session` otherwise. It names a row in `sessions`, read with the role and tenant on each request, so deleting the row ends the session at once.
 
-Both set `tenantId` on the Hono context, and every query must filter on it. `requiredRole("viewer")` allows that role and above. Tenants are created only through `POST /auth/signup`; other users only by an admin through `/team`.
+Both set `tenantId` on the Hono context, and every query must filter on it. `requiredRole("viewer")` allows that role and above. Tenants are created only through `POST /auth/signup`; other users only by accepting an invite from an admin (`/team/invites`, then `/auth/link/accept`). Invite and reset tokens are stored as hashes, shown once, and travel in the URL fragment.
+
+Every change an admin or user makes calls `recordAudit` in the same transaction as the change. `tests/integration/audit.test.ts` fails on a mutating route it does not cover.
 
 ### Layout conventions
 
@@ -84,6 +87,8 @@ Both set `tenantId` on the Hono context, and every query must filter on it. `req
 - **A `.next` folder from before a page was deleted breaks `next build`** with a missing-module type error. Delete `frontend/.next`.
 - **Inbound `traceparent` is ignored** except behind `TRUST_PROXY` and on `/internal/alerts`, on purpose: a client choosing its trace id could join its logs to another tenant's.
 - **The demo seed is compose-only.** Its routes and encrypted secrets are valid only on the compose network, and `assertLocalDatabase` refuses other databases.
+- **`ai-service/requirements*.txt` are generated.** Edit the `.in` file, then run the `uv pip compile` command at the top of the `.txt` file.
+- **The dashboard's CSP needs a nonce per request** (`frontend/proxy.ts`), so every page renders dynamically and an inline script without the nonce is blocked.
 - **`docs/openapi.json` must change with the routes.** `tests/unit/openapi.test.ts` fails on any route in only one of them.
 - **SIGTERM tests skip on Windows**, where Node's `kill()` ends the process immediately. CI on Linux runs them.
 

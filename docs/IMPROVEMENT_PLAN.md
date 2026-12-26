@@ -13,8 +13,8 @@ An audit in December 2026 found a sound foundation, so this is hardening and tar
 | Phase | Goal | Status |
 | --- | --- | --- |
 | 0 | Trustworthy baseline: safe dependencies, correct error attribution, truthful docs | Done, see its limits below |
-| 1 | Security hardening | Next |
-| 2 | Resilience and performance | Not started |
+| 1 | Security hardening | Done, see its limits below |
+| 2 | Resilience and performance | Next |
 | 3 | Detection that earns trust | Not started |
 | 4 | Product and design | Not started |
 | 5 | Deployment readiness | Not started |
@@ -66,15 +66,40 @@ Each new test was also run with its fix removed, and failed. `pnpm demo` was run
 
 **Goal:** an admin can cut off access immediately, and strangers cannot cheaply exhaust the gateway.
 
-- [ ] **Sessions:** new `sessions` table, checked in the existing per-request query in `src/middleware/dashBoardAuth.ts`, so no extra round trip. Real logout, "sign out everywhere", session list. *Everyone signs in once more after this deploy.*
-- [ ] **Passwords:** change password (ends other sessions). Replace admin-set passwords with single-use, expiring invite and reset links the admin copies. No email service needed.
-- [ ] **Throttling:** short negative cache for unknown keys plus a per-IP limit on failed key attempts; per-account login throttle beside the per-IP one, reusing `src/middleware/throttle.ts`.
-- [ ] **Cookies and headers:** strip our cookie from upstream `Set-Cookie`; use `__Host-` in production; remove headers nominated by `Connection`; add CSP, HSTS, `nosniff`, frame and referrer policies to API and dashboard.
-- [ ] **Secrets:** key ids in `src/lib/secretBox.ts` so the encryption key can rotate; webhook secret rotation with an overlap window.
-- [ ] **Audit log:** append-only `audit_events` for keys, routes, limits, team, webhooks and sessions.
-- [ ] **Supply chain:** actions pinned by SHA, least-privilege `permissions`, Dependabot, CodeQL, audit gate, locked Python dependencies.
+- [x] **Sessions:** a `sessions` table, read in the query that already ran on every dashboard request. Logout really ends the session, and the account page lists sessions, ends one, or ends all the others
+- [x] **Passwords:** each person can change their own, which ends their other sessions. An admin no longer sets anyone's password: they pass on a link that works once, for 7 days (invite) or 24 hours (reset). Changing a password, or signing out everywhere else, also cancels an unused reset link. `POST /team` is replaced by `POST /team/invites`
+- [x] **Throttling:** an unknown API key is remembered for 30 seconds, and an address gets 100 failures a minute. An account gets 20 failed passwords in 15 minutes, whatever addresses they come from. A key that worked in the last 24 hours never counts as a failure, so a flood of bad keys cannot shut out clients behind the same address
+- [x] **Cookies and headers:** an upstream can no longer read, set or clear the dashboard cookie, which is `__Host-Fluxgate_session` in production. Headers named by `Connection` are dropped in both directions. The API and dashboard send a Content-Security-Policy, HSTS, `nosniff`, frame and referrer policies
+- [x] **Secrets:** stored secrets name their encryption key, so it can be rotated (`pnpm secrets:reencrypt`). A webhook secret can be rotated, and the old one keeps signing for 24 hours
+- [x] **Audit log:** every change writes a row to `audit_events` in the same transaction, and admins read them at `GET /audit`. The screen for it is in Phase 4. Creating a workspace is not recorded, because it is the first thing in it
+- [x] **Sentry**, found during the review: with `SENTRY_DSN` set, it was sent whole requests, with API keys, session cookies, passwords and tenants' bodies. It now gets the error, method and URL only. If you have used Sentry with this gateway, treat what it stored as exposed
+- [~] **Supply chain:** actions pinned by SHA, read-only tokens by default, Dependabot, CodeQL, an audit gate, and Python packages locked by hash. The new workflows first run on GitHub with this phase's pull request. The Python audit has one written exception, PYSEC-2024-110 in scikit-learn. It is in a class this project does not use, and the fix cannot load the current model, so it goes with the retraining in Phase 3
 
-**Accept when:** a revoked session or removed member fails on the next request; 1,000 requests using one bad key cause at most one database lookup per cache window, and random keys are throttled; an upstream cannot set or read the dashboard cookie; every admin mutation writes one audit row; new tables are covered in `tenant-isolation.test.ts`; `/security-review` leaves no high finding open.
+**When deploying this:**
+
+- Everyone signs in once more, because sessions from before are not in the table.
+- Replace scripts that call `POST /team`.
+- Webhook receivers need no change until a secret is rotated. Then they must accept a request if any `v1` value matches.
+- The migration only adds tables and columns, so the previous version still runs on the new database. After a rollback everyone signs in again, and webhook endpoints created or rotated since the upgrade must be recreated: their stored secrets name a key, which the previous version cannot read.
+
+**Acceptance, checked on 27 December 2026:**
+
+| Criterion | Result |
+| --- | --- |
+| A revoked session or removed member fails on the next request | Met: tested for logout, ending a session, password change, reset, demotion and removal |
+| 1,000 requests with one bad key cause at most one database lookup per cache window, and random keys are throttled | Met: one query for 1,000 requests, and an address trying 300 keys caused 100 queries |
+| An upstream cannot set or read the dashboard cookie | Met: tested over real sockets, including unusual spellings and a cookie without a name |
+| Every admin mutation writes one audit row | Met: a test makes every such request, and fails if a new route is missing from it |
+| New tables are covered in `tenant-isolation.test.ts` | Met for sessions, invites, reset links, audit events and secret rotation. A session is also out of reach for colleagues in the same workspace |
+| `/security-review` leaves no high finding open | Met: it found one high and one medium, both in this phase's own code, both reproduced with a test and fixed |
+
+The two findings: an upstream could hide `Content-Encoding` through the new `Connection` handling, which left a wrong `Content-Length` on the response, and behind a proxy that shares connections that could have mixed up clients' responses. And an unused reset link survived a password change.
+
+Removing 50 of the fixes one at a time made a test fail each time. The first run missed one, an admin demoted while creating an invite, which now has a test.
+
+`pnpm demo` was run on the database from Phase 0: the migration applied, inviting and removing a member, logout, the audit log and both security policies worked, and new traffic produced an anomaly and delivered webhooks.
+
+**Not verified:** the response mix-up was not tried against a real reverse proxy. The dashboard's Content-Security-Policy was tested in Chromium only. The limits per address and per account are reasoned choices, not measured against real traffic. Without `TRUST_PROXY`, everyone behind a load balancer shares one address, so set it there.
 
 ## Phase 2: Resilience and performance
 
@@ -114,7 +139,7 @@ Each new test was also run with its fix removed, and failed. `pnpm demo` was run
 - [ ] **Overview:** lead with a health statement and one dominant traffic chart with incident markers; compact metrics with change against the previous period instead of five equal tiles.
 - [ ] **Requests (new):** filter by route, status, key, latency and time; cursor pagination; detail panel; shareable URLs. Reuses the existing `request_logs` pagination approach from anomalies.
 - [ ] **Anomalies:** incident timeline with plain-language cause, baseline against observed, affected requests, and model details collapsed. Label and URL stay the same.
-- [ ] **Also:** activity (audit log), account and sessions, command palette, open-incident count in the nav, and a persistent setup checklist that builds on the existing no-traffic guide.
+- [ ] **Also:** an activity screen for the audit log, command palette, open-incident count in the nav, and a persistent setup checklist that builds on the existing no-traffic guide.
 - [ ] **Motion:** 150 to 250 ms, only for state changes, with a real reduced-motion alternative.
 - [ ] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`.
 
@@ -221,7 +246,7 @@ Finished in November 2026. Kept because it records why the code is the way it is
 - [x] Pages: login/signup, overview, routes, keys, rate limits, anomalies, webhooks, team
 - [x] Playwright e2e, axe checks and browser verification
 - [~] Tested with mocked responses: the stale-data banner and the `/auth/me` failure state. Not measured: layout shift. "Mobile" means a 390 px viewport in desktop Chromium
-- [-] CSP headers, a signed-out visitor's brief view of the empty shell, and losing a one-time secret if a session expires while its dialog is open: left as known limitations, as they are not worth the complexity for a demo-scale dashboard
+- [-] A signed-out visitor's brief view of the empty shell, and losing a one-time secret if a session expires while its dialog is open: left as known limitations, as they are not worth the complexity for a demo-scale dashboard. CSP headers were on this list until Phase 1 of the current plan added them
 
 ### Phase 6: docs
 

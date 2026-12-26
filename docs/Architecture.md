@@ -16,8 +16,8 @@ They share data only through Kafka, the signed `/internal/alerts` endpoint and t
 
 | Store | Holds | If it is down |
 | --- | --- | --- |
-| Postgres (Drizzle, `postgres.js`) | Tenants, users, hashed API keys, routes, rate limit settings, request logs, anomalies, webhook endpoints and deliveries | Not ready (503). Keys and routes already cached in Redis keep working until they expire; everything else fails closed |
-| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and settings, the login throttle, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting. Webhooks wait in Postgres until the sweeper re-queues them |
+| Postgres (Drizzle, `postgres.js`) | Tenants, users, sessions, invite and reset links, the audit log, hashed API keys, routes, rate limit settings, request logs, anomalies, webhook endpoints and deliveries | Not ready (503). Keys and routes already cached in Redis keep working until they expire; everything else fails closed |
+| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and settings, the login and API key throttles, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting, and the login and key throttles let attempts through. Webhooks wait in Postgres until the sweeper re-queues them |
 | Kafka (Redpanda in compose) | Traffic events for the consumer, keyed by tenant, and a dead-letter topic | Ready but degraded. Events wait in a bounded buffer, then the oldest are dropped and counted |
 
 Postgres has two connection pools: ten connections for the request path and two for analytics, so a heavy dashboard query cannot take the connections that authentication needs.
@@ -43,15 +43,20 @@ The consumer scores request size, response size and latency with an Isolation Fo
 | Caller | Proves itself with | Can reach |
 | --- | --- | --- |
 | API client | `Authorization: Bearer` key, stored as a SHA-256 hash | `/gateway/*` for its own tenant |
-| Dashboard user | JWT in an HttpOnly, SameSite=strict cookie. Role and tenant are re-read from Postgres on each request | The dashboard API for their own tenant, by role |
+| Dashboard user | JWT in an HttpOnly, SameSite=strict cookie. The session, role and tenant are read from Postgres on each request, so ending a session or removing a person takes effect at once | The dashboard API for their own tenant, by role |
+| Invited person, or one who lost their password | Random single-use token from an admin, stored as a SHA-256 hash. Invites last 7 days and reset links 24 hours | Setting their own password, once |
 | Consumer | HMAC over the alert body, valid for five minutes | `/internal/alerts` only |
 | Prometheus | Bearer token | `/metrics` only |
 
-Passwords are hashed with bcrypt. Webhook signing secrets are encrypted with AES-256-GCM, because the gateway has to read them back to sign.
+Passwords are hashed with bcrypt. Webhook signing secrets are encrypted with AES-256-GCM, because the gateway has to read them back to sign. Each value names the key that encrypted it, so that key can be rotated.
+
+Every change made through the dashboard API writes a row to `audit_events` in the same transaction. A row keeps the email of whoever did it, so it still makes sense after they are removed. Rows are kept for 365 days.
+
+The dashboard and its API send a Content-Security-Policy and related headers. Proxied responses do not get them: those headers belong to the upstream. What an upstream cannot do is set or clear the dashboard cookie.
 
 ## Observability
 
-Logs are structured JSON, and one request id and trace id follow a request through the gateway, the consumer, the alert and the webhook. `/metrics` serves Prometheus, and compose provisions a Grafana dashboard. OpenTelemetry export and Sentry are optional and off by default.
+Logs are structured JSON, and one request id and trace id follow a request through the gateway, the consumer, the alert and the webhook. `/metrics` serves Prometheus, and compose provisions a Grafana dashboard. OpenTelemetry export and Sentry are optional and off by default. Sentry gets the error, method and URL, never headers or bodies.
 
 ## Deployment
 
