@@ -169,6 +169,8 @@ function Identity() {
   const { data: me, isError, refetch } = useMe();
   const logout = useMutation({
     mutationFn: () => api("/auth/logout", { method: "POST" }),
+    // A full navigation, so no cached data survives into another session.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     onSuccess: () => window.location.assign("/login"),
     onError: (err) => toast.error(errorMessage(err)),
   });
