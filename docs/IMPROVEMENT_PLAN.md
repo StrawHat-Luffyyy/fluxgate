@@ -107,6 +107,7 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 
 - [x] The cache race found in Phase 0: a lookup in flight during a change can no longer write the old value back
 - [x] Redis circuit breaker, and an in-process cache for keys, routes and limits with pub/sub invalidation. A lost message costs at most 5 seconds while Postgres answers
+- [x] The breaker does not mistake a busy gateway for a hung Redis. It first did: the benchmark sent 2,000 requests at once against a limit of 500 and 730 got through, although Redis was healthy. It happened in 3 of 8 bursts, and in none of 20 since the fix. Measured on Windows, where the event loop takes in fewer events at a time than on Linux
 - [x] The proxy uses `undici.request` with the same SSRF dispatcher, and passes compressed bodies through
 - [x] A cap on concurrent requests per tenant. Webhooks have a cap per endpoint and per tenant, and an ordered sweeper that skips rows in backoff
 - [x] Retention in small batches behind an advisory lock, and single-flight on analytics in each process. Rollups were needed: at 5 million rows the 7-day overview took 11.2 s at p95, and with hourly totals 406 ms

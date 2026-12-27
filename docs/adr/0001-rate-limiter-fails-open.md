@@ -10,7 +10,7 @@ The choices were to reject traffic while Redis is unavailable (fail closed), or 
 
 ## Decision
 
-Fail open. Any Redis error or timeout lets the request through, with `X-RateLimit-Fallback: fail-open` on the response and an increment of `fluxgate_rate_limit_fail_open_total`. The first Redis command to go unanswered for `REDIS_COMMAND_TIMEOUT_MS` (250 ms by default) drops the connection. Until a new one has completed its handshake, every command is refused without being sent. So a stalled Redis costs the requests in progress at that moment up to 250 ms, once, and the ones after them nothing (`src/redis/breaker.ts`).
+Fail open. Any Redis error or timeout lets the request through, with `X-RateLimit-Fallback: fail-open` on the response and an increment of `fluxgate_rate_limit_fail_open_total`. The first Redis command to go unanswered for `REDIS_COMMAND_TIMEOUT_MS` (250 ms by default) drops the connection. Until a new one has completed its handshake, every command is refused without being sent. So a stalled Redis costs the requests in progress at that moment up to 250 ms, once, and the ones after them nothing (`src/redis/breaker.ts`). The time only counts while the gateway keeps up with its own work: in a burst, a reply can wait to be read behind hundreds of requests, and an early version took that for an outage and let the burst through.
 
 Auth does not make the same choice. It fails closed: with no database and no answer from the last minute it returns 503, because an unverified API key must never reach an upstream.
 

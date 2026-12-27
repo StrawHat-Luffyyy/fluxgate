@@ -1,3 +1,4 @@
+import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Before anything reads the environment: this file's Redis can be made to hang.
@@ -122,6 +123,55 @@ describe("the Redis client when Redis hangs", () => {
     while (performance.now() < until); // The answer arrives, and nothing can read it.
     expect(await answer).toBe("PONG");
     expect(trips).not.toHaveBeenCalled();
+  });
+
+  describe("while a burst of other work keeps the process busy", () => {
+    let server: net.Server;
+    let sockets: net.Socket[];
+
+    // More than one turn of the event loop takes in on Windows, so a reply waits behind them.
+    beforeEach(async () => {
+      server = net.createServer((socket) =>
+        socket.on("data", () => {
+          const until = performance.now() + 2.5;
+          while (performance.now() < until);
+        }),
+      );
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as net.AddressInfo;
+      const open = () =>
+        new Promise<net.Socket>((resolve, reject) => {
+          const socket = net.connect(port, "127.0.0.1", () => resolve(socket)).on("error", reject);
+        });
+      sockets = [];
+      // In groups, because a server refuses connections while too many wait to be accepted.
+      while (sockets.length < 400) sockets.push(...(await Promise.all(Array.from({ length: 25 }, open))));
+    });
+    afterEach(async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const burst = () => sockets.forEach((socket) => socket.write("x"));
+
+    it("does not take a reply that waits in line for one that never came", async () => {
+      client.disconnect();
+      client = new BreakerRedis(directUrl, TIMEOUT_MS);
+      await ready();
+      const trips = vi.fn();
+      client.on("trip", trips);
+      burst();
+      const elapsed = await time(async () => expect(await client.ping()).toBe("PONG"));
+      expect(trips).not.toHaveBeenCalled();
+      console.log(`Redis answered behind a burst after ${elapsed.toFixed(0)} ms`);
+    });
+
+    it("still notices a Redis that hangs, soon after the burst", async () => {
+      proxy.freeze();
+      burst();
+      const elapsed = await time(() => expect(client.ping()).rejects.toBeInstanceOf(RedisUnavailableError));
+      // About a second of work, and then the timeout.
+      expect(elapsed).toBeLessThan(5_000);
+    });
   });
 
   it("backs off from a Redis that accepts connections and then hangs again", async () => {
