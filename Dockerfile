@@ -1,7 +1,7 @@
 # Gateway image. Also runs migrations, the seed and the demo services (see
 # docker-compose.yml), so that those use exactly the code that serves traffic.
 
-FROM node:22-alpine AS base
+FROM node:26-alpine AS base
 RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/root/.cache/pnpm,sharing=locked \
   pnpm install --frozen-lockfile --filter . --prod
 
 # --- Runtime ---
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 LABEL org.opencontainers.image.title="FluxGate API Gateway" \
       org.opencontainers.image.source="https://github.com/StrawHat-Luffyyy/fluxgate"
 
