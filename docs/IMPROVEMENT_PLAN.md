@@ -118,7 +118,7 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 | --- | --- |
 | Redis hung: under 300 ms added on the first request, under 10 ms once the breaker opens | Met: 269 to 276 ms in all, then a median of 1.2 to 1.6 ms. The first is close to its limit, because the timeout itself is 250 ms |
 | A revoked key stops on all instances within 5 s even if pub/sub is lost | Met. If Postgres is failing as well, it can take 60 s |
-| Throughput up by 30% | Met: 50% more at 50 connections (1,224 to 1,830 req/s) and 33% more at 200 (1,597 to 2,118). Medians of three 7-second runs each, alternating with the previous code on one laptop |
+| Throughput up by 30% | Met: 50% more at 50 connections (1,224 to 1,830 req/s) and 33% more at 200 (1,597 to 2,118). Medians of three 7-second runs each, alternating with the previous code on one laptop. Repeated with the finished code: 47% more (997 to 1,468) and 62% more (1,064 to 1,722) |
 | One slow receiver does not delay another tenant's webhooks | Met: 1,000 deliveries queued for a receiver that never answers, and another tenant's took 14 ms at the median |
 
 **The cost of webhook fairness:** 300 deliveries to one healthy receiver that needs 50 ms take 10.7 s, up from 2.5 s without the cap.

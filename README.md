@@ -86,26 +86,25 @@ One request ID and trace ID follow this whole path through the logs of every pro
 
 ## Benchmarks
 
-Measured with `pnpm bench`, which needs k6. It aborts rather than reports if a dependency is down, the gateway degrades or any request fails a check. Full results and method: [`docs/benchmarks/results.md`](docs/benchmarks/results.md) and [`results-faster-run.md`](docs/benchmarks/results-faster-run.md).
+Measured with `pnpm bench`, which needs k6. It aborts rather than reports if a dependency is down, the gateway degrades or any request fails a check. Full results and method: [`docs/benchmarks/results.md`](docs/benchmarks/results.md).
 
 **Hardware:** a laptop with an Intel i5-12450H (12 logical cores) and 16 GB of memory, on Windows. k6, the gateway and the upstream shared that machine, and Postgres, Redis and Redpanda ran in Docker Desktop on it. The gateway was one Node process in production mode, with all of auth, rate limiting, proxying and telemetry on.
 
 Requests per second, each row a 5 second ramp plus 20 seconds:
 
-| Virtual users | Direct to upstream, run A | Through gateway, run A | Direct to upstream, run B | Through gateway, run B |
+| Virtual users | Direct to upstream | Through gateway | Median through gateway | p99 through gateway |
 | --- | --- | --- | --- | --- |
-| 50 | 39,177 | 1,547 | 12,617 | 534 |
-| 200 | 33,069 | 1,718 | 12,231 | 562 |
-| 500 | 30,874 | 1,824 | 9,482 | 623 |
-
-Median latency through the gateway at 50 virtual users was 27 ms in run A and 78 ms in run B.
+| 50 | 31,420 | 1,650 | 24 ms | 65 ms |
+| 200 | 28,363 | 1,552 | 108 ms | 216 ms |
+| 500 | 25,883 | 1,668 | 256 ms | 463 ms |
 
 **How to read this:**
 
-- **Runs of the same code differed by about three times.** The baseline with no gateway moved by the same factor, so this comes from the machine, though the cause was not identified. Treat the absolute numbers as rough. The gateway delivers about 4 to 7 percent of the bare upstream's throughput in both runs.
+- **Treat the absolute numbers as rough.** In November, two runs of the same code differed by about three times ([faster](docs/benchmarks/results-faster-run.md), [slower](docs/benchmarks/results-slower-run.md)). The baseline with no gateway moved by the same factor, so it comes from the machine, though the cause was not identified. In every run the gateway delivered about 4 to 7 percent of the bare upstream's throughput.
+- **Do not compare these with an older run** to see what a change did. For that, both versions ran in turn on the same day: the resilience work raised throughput by 47% at 50 clients and 62% at 200, as medians of three runs each.
 - **That upstream does almost nothing,** so this is the gateway's own ceiling on one process. Real upstreams are slower, and the gap would be smaller.
-- **[A CPU profile under load](docs/benchmarks/cpu-profile.md) found no single bottleneck.** Time is spread across undici, logging, Drizzle and Hono on one saturated event loop. The next step is more processes, which has not been load tested here.
-- **One other run aborted before finishing, and its error output was not kept,** so the cause is unknown.
+- **[A CPU profile under load](docs/benchmarks/cpu-profile.md) found no single bottleneck.** Time is spread across Drizzle, undici, socket and log writes, and Hono, on one event loop that is nearly saturated. The next step is more processes, which has not been load tested here.
+- **The last check found a bug.** Under 2,000 requests at once, the gateway took its own backlog for a Redis outage and let more than the limit through. That is fixed, with a test (`tests/integration/redis-hangs.test.ts`).
 
 Rate limit enforcement over real HTTP: 2,000 requests against a limit of 500 gave exactly 500 served and 1,500 limited. The Lua scripts ran at tens of thousands of operations per second, also varying by machine state, and admitted exactly 1,000 of 5,000 racing calls over 16 connections in every run.
 

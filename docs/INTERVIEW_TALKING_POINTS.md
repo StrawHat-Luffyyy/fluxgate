@@ -69,8 +69,9 @@ For each component: the problem, the design choice, the trade-off, and how it fa
 ## Throughput finding
 
 - **What was measured:** the old README claimed 10,234 req/s, but that was measuring `/health`. Through the real path it is far lower: see the benchmarks.
-- **What the profile showed (`docs/benchmarks/cpu-profile.md`):** no single hotspot. CPU is spread across undici, logging, Drizzle and Hono, on one saturated event loop. The per-request work is real, so the next step is running more processes, not a micro-optimisation.
+- **What the profile showed (`docs/benchmarks/cpu-profile.md`):** no single hotspot. CPU is spread across Drizzle, undici, socket and log writes, and Hono, on one nearly saturated event loop. The per-request work is real, so the next step is running more processes, not a micro-optimisation.
 - **Why it matters:** being able to say "I replaced a flattering number with an honest one and profiled the difference" is a stronger answer than a big number.
+- **Best story here:** the benchmark checks its own rate limit, and that check failed. In a burst, the circuit breaker took the gateway's own backlog for a Redis outage and let requests through. Know how it was found, reproduced and fixed (`src/redis/breaker.ts`).
 - **Caveat:** repeated runs of the same code on this laptop differed by about three times, and the baseline moved with them. The stable figure is the ratio: about 4 to 7 percent of a bare upstream that does nothing.
 
 ## Dashboard

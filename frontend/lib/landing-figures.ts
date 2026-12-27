@@ -12,24 +12,24 @@ export interface Load {
 
 /** From docs/benchmarks/results.json, which `pnpm bench` writes. All of its HTTP rows. */
 export const BENCHMARK = {
-  date: "2026-11-06T14:31:47.518Z",
+  date: "2026-12-27T12:40:41.161Z",
   cpu: "12th Gen Intel(R) Core(TM) i5-12450H",
   logicalCores: 12,
   rows: [
     {
       users: 50,
-      direct: { requestsPerSecond: 12617, p50Ms: 3.31, p95Ms: 5.25, p99Ms: 9.57 },
-      viaGateway: { requestsPerSecond: 534, p50Ms: 77.78, p95Ms: 142.74, p99Ms: 188.88 },
+      direct: { requestsPerSecond: 31420, p50Ms: 1.07, p95Ms: 2.51, p99Ms: 3.07 },
+      viaGateway: { requestsPerSecond: 1650, p50Ms: 24.22, p95Ms: 49.67, p99Ms: 65.04 },
     },
     {
       users: 200,
-      direct: { requestsPerSecond: 12231, p50Ms: 15.04, p95Ms: 24.77, p99Ms: 34.61 },
-      viaGateway: { requestsPerSecond: 562, p50Ms: 301.07, p95Ms: 457.93, p99Ms: 1135.3 },
+      direct: { requestsPerSecond: 28363, p50Ms: 7.03, p95Ms: 9.07, p99Ms: 13.76 },
+      viaGateway: { requestsPerSecond: 1552, p50Ms: 107.72, p95Ms: 192.48, p99Ms: 216.45 },
     },
     {
       users: 500,
-      direct: { requestsPerSecond: 9482, p50Ms: 47.08, p95Ms: 75.26, p99Ms: 79.9 },
-      viaGateway: { requestsPerSecond: 623, p50Ms: 468.15, p95Ms: 1019.85, p99Ms: 5829.87 },
+      direct: { requestsPerSecond: 25883, p50Ms: 19.15, p95Ms: 25.37, p99Ms: 32.21 },
+      viaGateway: { requestsPerSecond: 1668, p50Ms: 256.08, p95Ms: 420.07, p99Ms: 463.46 },
     },
   ] satisfies { users: number; direct: Load; viaGateway: Load }[],
   enforcement: { sent: 2000, limit: 500, served: 500, limited: 1500 },
