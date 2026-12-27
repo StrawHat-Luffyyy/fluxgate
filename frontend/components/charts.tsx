@@ -2,8 +2,6 @@
 
 import type { ReactNode } from "react";
 import {
-  Bar,
-  BarChart,
   CartesianGrid,
   Line,
   LineChart,
@@ -72,69 +70,24 @@ function ChartTooltip<Row>({
 }
 
 /**
- * One time axis, one value axis. Bars for counts per bucket, lines for rates and
- * latency. Animation is off: this redraws on every poll, and motion would suggest
- * a change that did not happen.
+ * One time axis, one value axis. Animation is off: this redraws on every poll, and motion
+ * would suggest a change that did not happen.
  */
 export function TimeChart<Row extends { time: string }>({
-  kind,
   label,
   data,
   series,
   range,
   formatValue,
   formatTick,
-  fractional = false,
 }: {
-  kind: "bar" | "line";
   label: string;
   data: Row[];
   series: ChartSeries<Row>[];
   range: AnalyticsRange;
   formatValue: (value: number | null) => string;
   formatTick: (value: number) => string;
-  /** For rates between 0 and 1, whose axis would otherwise round up to whole numbers. */
-  fractional?: boolean;
 }) {
-  const axes = [
-    <CartesianGrid key="grid" vertical={false} stroke="var(--chart-grid)" />,
-    <XAxis
-      key="x"
-      dataKey="time"
-      tickFormatter={(value) => formatBucketTick(String(value), range)}
-      tick={axisTick}
-      tickLine={false}
-      axisLine={{ stroke: "var(--line-strong)" }}
-      minTickGap={56}
-      interval="preserveStartEnd"
-    />,
-    <YAxis
-      key="y"
-      width={56}
-      tick={axisTick}
-      tickLine={false}
-      axisLine={false}
-      tickFormatter={formatTick}
-      allowDecimals={fractional}
-    />,
-    <Tooltip
-      key="tooltip"
-      isAnimationActive={false}
-      cursor={kind === "bar" ? { fill: "var(--hover)" } : { stroke: "var(--line-strong)" }}
-      content={(props) => (
-        <ChartTooltip
-          active={props.active}
-          payload={props.payload as readonly TooltipEntry[] | undefined}
-          label={props.label}
-          series={series}
-          format={formatValue}
-        />
-      )}
-    />,
-  ];
-
-  const margin = { top: 8, right: 8, bottom: 0, left: 0 };
-
   return (
     <figure aria-label={label} className="m-0" style={{ height: CHART_HEIGHT }}>
       <ResponsiveContainer
@@ -142,42 +95,55 @@ export function TimeChart<Row extends { time: string }>({
         height="100%"
         initialDimension={{ width: 480, height: CHART_HEIGHT }}
       >
-        {kind === "bar" ? (
-          <BarChart data={data} margin={margin} barCategoryGap="20%">
-            {axes}
-            {series.map((entry) => (
-              <Bar
-                key={entry.key}
-                dataKey={entry.key as string}
-                name={entry.label}
-                fill={entry.color}
-                radius={[2, 2, 0, 0]}
-                maxBarSize={20}
-                isAnimationActive={false}
+        <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
+          <XAxis
+            dataKey="time"
+            tickFormatter={(value) => formatBucketTick(String(value), range)}
+            tick={axisTick}
+            tickLine={false}
+            axisLine={{ stroke: "var(--line-strong)" }}
+            minTickGap={56}
+            interval="preserveStartEnd"
+          />
+          <YAxis
+            width={56}
+            tick={axisTick}
+            tickLine={false}
+            axisLine={false}
+            tickFormatter={formatTick}
+            allowDecimals={false}
+          />
+          <Tooltip
+            isAnimationActive={false}
+            cursor={{ stroke: "var(--line-strong)" }}
+            content={(props) => (
+              <ChartTooltip
+                active={props.active}
+                payload={props.payload as readonly TooltipEntry[] | undefined}
+                label={props.label}
+                series={series}
+                format={formatValue}
               />
-            ))}
-          </BarChart>
-        ) : (
-          <LineChart data={data} margin={margin}>
-            {axes}
-            {series.map((entry) => (
-              <Line
-                key={entry.key}
-                dataKey={entry.key}
-                name={entry.label}
-                type="linear"
-                stroke={entry.color}
-                strokeWidth={2}
-                // Null means no data, and a lone bucket between nulls has no segment
-                // to draw, so the dots are what keeps it visible.
-                dot={{ r: 2, fill: entry.color, strokeWidth: 0 }}
-                activeDot={{ r: 4, stroke: "var(--surface)", strokeWidth: 2 }}
-                connectNulls={false}
-                isAnimationActive={false}
-              />
-            ))}
-          </LineChart>
-        )}
+            )}
+          />
+          {series.map((entry) => (
+            <Line
+              key={entry.key}
+              dataKey={entry.key}
+              name={entry.label}
+              type="linear"
+              stroke={entry.color}
+              strokeWidth={2}
+              // Null means no data, and a lone bucket between nulls has no segment
+              // to draw, so the dots are what keeps it visible.
+              dot={{ r: 2, fill: entry.color, strokeWidth: 0 }}
+              activeDot={{ r: 4, stroke: "var(--surface)", strokeWidth: 2 }}
+              connectNulls={false}
+              isAnimationActive={false}
+            />
+          ))}
+        </LineChart>
       </ResponsiveContainer>
     </figure>
   );

@@ -49,7 +49,7 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="flex h-6 w-8 shrink-0 items-center rounded-full disabled:cursor-not-allowed disabled:opacity-60"
+      className="flex h-6 w-8 shrink-0 items-center rounded-full touch:h-11 touch:w-11 touch:px-1.5 disabled:cursor-not-allowed disabled:opacity-60"
     >
       {/* The button is the 24px target; this is only the track drawn inside it. */}
       <span
@@ -77,10 +77,13 @@ export function Segmented<T extends string>({
   onChange,
 }: {
   label: string;
-  value: T;
+  /** Null when what is on screen matches none of the options. */
+  value: T | null;
   options: readonly { value: T; label: string }[];
   onChange: (value: T) => void;
 }) {
+  // Without a selection the group still needs one tab stop.
+  const tabStop = value ?? options[0].value;
   return (
     <div
       role="radiogroup"
@@ -90,7 +93,7 @@ export function Segmented<T extends string>({
         moveRadioWithArrows(
           event,
           options.map((option) => option.value),
-          value,
+          tabStop,
           onChange,
         )
       }
@@ -103,9 +106,9 @@ export function Segmented<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={option.value === tabStop ? 0 : -1}
             onClick={() => onChange(option.value)}
-            className={`h-6 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`h-6 rounded-sm px-2.5 touch:h-11 touch:min-w-11 text-xs font-medium whitespace-nowrap transition-colors ${
               selected ? "bg-neutral-soft text-fg" : "text-fg-2 hover:text-fg"
             }`}
           >

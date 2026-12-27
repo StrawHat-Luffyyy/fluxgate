@@ -16,26 +16,21 @@ import {
   ReadOnlyNote,
   TableSkeleton,
 } from "@/components/ui/primitives";
+import { CurlSnippet } from "@/components/curl-snippet";
 import { SecretDialog } from "@/components/ui/secret-dialog";
 import { TableWrap } from "@/components/ui/table";
 import { api, errorMessage, fieldErrorFrom } from "@/lib/api";
 import { formatDate, formatRelative } from "@/lib/format";
-import { queryKeys, useKeys, useMe } from "@/lib/queries";
+import { stateOf } from "@/lib/keys";
+import { queryKeys, useKeys, useMe, useRoutes } from "@/lib/queries";
 import type { ApiKey } from "@/lib/types";
+import { useCreateDialog } from "@/lib/use-create-dialog";
 import { validateNumber } from "@/lib/validate";
 
 interface IssuedKey {
   key: ApiKey;
   apiKey: string;
 }
-
-type KeyState = "active" | "expired" | "revoked";
-
-const stateOf = (key: ApiKey): KeyState => {
-  if (key.revokedAt) return "revoked";
-  if (key.expiresAt && new Date(key.expiresAt).getTime() <= Date.now()) return "expired";
-  return "active";
-};
 
 const STATE_BADGE = {
   active: <Badge tone="ok">Active</Badge>,
@@ -140,7 +135,8 @@ export function KeysView() {
   const { data: me } = useMe();
   const canEdit = me?.role === "admin";
   const { data: keys, error, isPending, refetch } = useKeys();
-  const [creating, setCreating] = useState(false);
+  const { data: routes } = useRoutes();
+  const { creating, setCreating } = useCreateDialog(canEdit);
   const [rotating, setRotating] = useState<ApiKey>();
   const [revoking, setRevoking] = useState<ApiKey>();
   const [secret, setSecret] = useState<string | null>(null);
@@ -312,7 +308,17 @@ export function KeysView() {
         title="Your new API key"
         description="Send it as: Authorization: Bearer <key>"
         onClose={() => setSecret(null)}
-      />
+      >
+        {secret && routes?.[0] && (
+          <section aria-label="Try it" className="border-t border-line pt-4">
+            <h3 className="text-sm font-semibold">Try it now</h3>
+            <p className="mt-0.5 mb-2 text-sm text-fg-2">
+              This command has the key in it and calls your {routes[0].pathPrefix} route.
+            </p>
+            <CurlSnippet prefix={routes[0].pathPrefix} apiKey={secret} />
+          </section>
+        )}
+      </SecretDialog>
     </>
   );
 }

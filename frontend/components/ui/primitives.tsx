@@ -141,7 +141,16 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
  * Shown above data that a refresh failed to replace. Without it, stale numbers look
  * exactly like live ones.
  */
-export function StaleBanner({ error, updatedAt }: { error: unknown; updatedAt: number }) {
+export function StaleBanner({
+  error,
+  updatedAt,
+  retrying = true,
+}: {
+  error: unknown;
+  updatedAt: number;
+  /** False on a page that does not refresh by itself. */
+  retrying?: boolean;
+}) {
   return (
     <p
       role="alert"
@@ -150,7 +159,7 @@ export function StaleBanner({ error, updatedAt }: { error: unknown; updatedAt: n
       <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <span>
         Could not refresh this page: {errorMessage(error)} Showing data from{" "}
-        {new Date(updatedAt).toLocaleTimeString()}. Retrying automatically.
+        {new Date(updatedAt).toLocaleTimeString()}.{retrying && " Retrying automatically."}
       </span>
     </p>
   );

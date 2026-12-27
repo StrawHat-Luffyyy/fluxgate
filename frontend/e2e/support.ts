@@ -114,6 +114,49 @@ export async function joinTeam(
   return account;
 }
 
+export interface LogRow {
+  /** A Postgres interval, such as "10 minutes". */
+  age: string;
+  route?: string;
+  method?: string;
+  status?: number;
+  latencyMs?: number;
+  limited?: boolean;
+  proxied?: boolean;
+  apiKeyId?: string;
+}
+
+/** Real rows, with timestamps no live request could have. Returns their ids, in order. */
+export async function insertRequestLogs(tenantId: string, rows: LogRow[]): Promise<string[]> {
+  const ids = rows.map(() => randomUUID() as string);
+  await withDb(
+    (sql) => sql`
+      insert into request_logs (
+        request_id, tenant_id, api_key_id, method, route_prefix, status_code, latency_ms,
+        request_bytes, response_bytes, rate_limited, upstream_called, created_at
+      )
+      select id::uuid, ${tenantId}::uuid, key::uuid, method, route, status, latency, 0, 100, limited::boolean, proxied::boolean, now() - age::interval
+      from unnest(
+        ${ids}::text[],
+        ${rows.map((row) => row.apiKeyId ?? randomUUID())}::text[],
+        ${rows.map((row) => row.method ?? "GET")}::text[],
+        ${rows.map((row) => row.route ?? "/seeded")}::text[],
+        ${rows.map((row) => row.status ?? (row.limited ? 429 : 200))}::int[],
+        ${rows.map((row) => row.latencyMs ?? 50)}::int[],
+        ${rows.map((row) => String(row.limited ?? false))}::text[],
+        ${rows.map((row) => String(row.proxied ?? !row.limited))}::text[],
+        ${rows.map((row) => row.age)}::text[]
+      ) as t (id, key, method, route, status, latency, limited, proxied, age)`,
+  );
+  return ids;
+}
+
+export const logCount = (tenantId: string) =>
+  withDb(async (sql) => {
+    const [row] = await sql`select count(*)::int as n from request_logs where tenant_id = ${tenantId}`;
+    return row.n as number;
+  });
+
 export async function tenantIdOf(page: Page): Promise<string> {
   const res = await page.request.get(`${GATEWAY_URL}/auth/me`);
   return (await res.json()).user.tenantId;

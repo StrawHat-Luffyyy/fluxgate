@@ -16,8 +16,8 @@ const variants: Record<Variant, string> = {
 };
 
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-xs",
-  md: "h-8 px-3 text-sm",
+  sm: "h-7 px-2.5 text-xs touch:h-11 touch:min-w-11",
+  md: "h-8 px-3 text-sm touch:h-11 touch:min-w-11",
 };
 
 export const buttonClass = (variant: Variant = "secondary", size: Size = "md", extra = "") =>
@@ -75,7 +75,7 @@ export function IconButton({
       type="button"
       aria-label={label}
       title={label}
-      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
+      className={`inline-flex size-7 shrink-0 touch:size-11 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
       {...props}
     >
       {children}

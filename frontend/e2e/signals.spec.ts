@@ -33,7 +33,7 @@ test("the anomaly feed explains an alert and triages it", async ({ page, request
   await page.reload();
   const rows = page.getByTestId("anomaly-row");
   await expect(rows).toHaveCount(2);
-  await expect(page.getByRole("link", { name: /Anomalies.*Open/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Anomalies.*2 open/ })).toBeVisible();
 
   const row = rows.filter({ hasText: FOREST_MESSAGE });
   await expect(row).toContainText("4.20 s");

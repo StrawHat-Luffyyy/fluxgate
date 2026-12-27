@@ -192,6 +192,91 @@ describe("tenant isolation", () => {
     });
   });
 
+  describe("requests", () => {
+    const logFor = async (tenant: Session, apiKeyId: string, createdAt = new Date()) => {
+      const requestId = crypto.randomUUID();
+      await db.insert(requestLogs).values({
+        requestId,
+        tenantId: tenant.tenantId,
+        apiKeyId,
+        method: "GET",
+        routePrefix: "/orders",
+        statusCode: 500,
+        latencyMs: 5,
+        requestBytes: 0,
+        responseBytes: 0,
+        rateLimited: false,
+        upstreamCalled: true,
+        createdAt,
+      });
+      return requestId;
+    };
+    const flag = (tenant: Session, requestId: string) =>
+      db.insert(anomalies).values({
+        tenantId: tenant.tenantId,
+        requestId,
+        detector: "forest",
+        score: -0.1,
+        modelVersion: "test",
+        topFeature: "latencyMs",
+        topFeatureValue: 1,
+        attribution: {},
+        features: {},
+        message: `flagged for ${tenant.tenantId}`,
+        detectedAt: new Date(),
+      });
+
+    it("does not list, count or open another tenant's requests", async () => {
+      const keyA = await createApiKey(tenantA);
+      const requestId = await logFor(tenantA, keyA.id);
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 90 * 60_000));
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 150 * 60_000));
+      await flag(tenantA, requestId);
+
+      const read = async (session: Session, path: string) => (await session.request("GET", path)).json();
+      expect(await read(tenantB, "/requests")).toMatchObject({ requests: [], nextCursor: null });
+      expect(await read(tenantB, `/requests?key=${keyA.id}`)).toMatchObject({ requests: [] });
+      expect((await tenantB.request("GET", `/requests/${requestId}`)).status).toBe(404);
+      expect(await read(tenantB, "/requests/pulse")).toMatchObject({
+        recent: { requests: 0, failed: 0, worstRoute: null },
+        lastRequestAt: null,
+        hasProxied: false,
+        openAnomalies: 0,
+      });
+      expect(await read(tenantB, "/requests/previous?range=1h")).toMatchObject({ previous: null });
+      expect(await read(tenantB, "/requests/routes?range=7d")).toMatchObject({ routes: [] });
+
+      expect(await read(tenantA, "/requests/pulse")).toMatchObject({
+        recent: { requests: 1, failed: 1 },
+        openAnomalies: 1,
+      });
+      expect(await read(tenantA, "/requests/previous?range=1h")).toMatchObject({ previous: { requests: 1 } });
+    });
+
+    it("does not total another tenant's traffic into the previous period", async () => {
+      const keyA = await createApiKey(tenantA);
+      const keyB = await createApiKey(tenantB);
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 90 * 60_000));
+      await logFor(tenantB, keyB.id, new Date(Date.now() - 150 * 60_000));
+      const res = await tenantB.request("GET", "/requests/previous?range=1h");
+      expect(await res.json()).toMatchObject({ previous: { requests: 0, failed: 0 } });
+    });
+
+    // Neither can happen through the gateway, so this checks the filters and nothing else.
+    it("does not show another tenant's key name or anomaly beside a request", async () => {
+      const keyA = await createApiKey(tenantA);
+      const requestId = await logFor(tenantB, keyA.id);
+      await flag(tenantA, requestId);
+
+      const list = (await (await tenantB.request("GET", "/requests")).json()) as {
+        requests: { requestId: string; keyName: string | null; keyHint: string | null }[];
+      };
+      expect(list.requests).toMatchObject([{ requestId, keyName: null, keyHint: null }]);
+      const detail = await (await tenantB.request("GET", `/requests/${requestId}`)).json();
+      expect(detail).toMatchObject({ request: { requestId, keyName: null, keyHint: null }, anomaly: null });
+    });
+  });
+
   describe("webhooks", () => {
     const createEndpoint = async () => {
       const res = await tenantA.request("POST", "/webhooks", { url: WEBHOOK_URL });
@@ -449,7 +534,7 @@ describe("role hierarchy", () => {
     expect((await admin.request("GET", path)).status).toBe(200);
   });
 
-  const reads = ["/keys", "/admin/routes", "/webhooks", "/webhooks/deliveries", "/team"];
+  const reads = ["/keys", "/admin/routes", "/webhooks", "/webhooks/deliveries", "/team", "/requests"];
 
   it.each(reads)("allows both roles to GET %s", async (path) => {
     expect((await viewer.request("GET", path)).status).toBe(200);

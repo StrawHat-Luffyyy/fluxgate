@@ -41,8 +41,41 @@ export const formatDateTime = (iso: string) =>
     minute: "2-digit",
   });
 
+/** For reading down a log: seconds matter, and the year does not within 7 days. */
+export const formatLogTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+export const formatPreciseTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    fractionalSecondDigits: 3,
+  });
+
 export const formatDate = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+
+export const formatDay = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+
+export const formatClock = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+export const isOlderThan = (iso: string, ms: number) => Date.now() - Date.parse(iso) > ms;
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 
@@ -79,15 +112,6 @@ export const describeDevice = (userAgent: string | null) => {
   const system = nameIn(SYSTEMS);
   if (browser && system) return `${browser} on ${system}`;
   return browser ?? system ?? "Unknown browser";
-};
-
-/**
- * Enough decimals for an axis to tell its ticks apart at this scale, and no more: a
- * chart topping out at 0.4% needs 0.1% steps, while one at 40% needs whole numbers.
- */
-export const formatPercentTick = (fraction: number, maxFraction: number) => {
-  const decimals = maxFraction >= 0.1 ? 1 : maxFraction >= 0.01 ? 2 : maxFraction >= 0.001 ? 3 : 4;
-  return `${Number((fraction * 100).toFixed(decimals))}%`;
 };
 
 /** Always has the date. Minutes stay too: buckets align to UTC, which is :30 in some zones. */

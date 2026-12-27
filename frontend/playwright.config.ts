@@ -7,6 +7,7 @@ import {
   GATEWAY_PORT,
   GATEWAY_URL,
   INTERNAL_ALERT_SECRET,
+  KAFKA_BROKER,
   REDIS_URL,
 } from "./e2e/constants";
 
@@ -37,8 +38,9 @@ const gatewayEnv = {
   // webhook jobs, then find no matching row in its own Postgres.
   REDIS_URL,
   REDIS_COMMAND_TIMEOUT_MS: "250",
-  KAFKA_BROKER: "localhost:19092",
-  KAFKA_TOPIC: "gateway.traffic.logs",
+  KAFKA_BROKER,
+  // Not the default: a running demo would score this suite's traffic as its own.
+  KAFKA_TOPIC: "fluxgate.ui-test.traffic",
 
   JWT_SECRET: "e2e-only-jwt-secret-at-least-32-characters-long",
   INTERNAL_ALERT_SECRET,

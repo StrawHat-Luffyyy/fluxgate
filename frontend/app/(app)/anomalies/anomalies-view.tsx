@@ -330,7 +330,10 @@ export function AnomaliesView() {
       context?.previous.forEach(([key, data]) => client.setQueryData(key, data));
       toast.error(errorMessage(err));
     },
-    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.anomalies }),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.pulse });
+      return client.invalidateQueries({ queryKey: queryKeys.anomalies });
+    },
   });
 
   const anomalies = query.data?.pages.flatMap((page) => page.anomalies) ?? [];

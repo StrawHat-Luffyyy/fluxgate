@@ -50,6 +50,9 @@
     },
     {
       "name": "Operations"
+    },
+    {
+      "name": "Requests"
     }
   ],
   "paths": {
@@ -2464,6 +2467,659 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/requests": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "operationId": "listRequests",
+        "summary": "Search the request log",
+        "description": "Minimum role: viewer (admin also allowed). Keyset pagination, newest first (createdAt desc, requestId desc), so rows that arrive meanwhile are neither skipped nor repeated. Holds every request with a valid API key, including rate limited ones, for 7 days. Requests with a bad key are not logged.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Start of the range, included. Default: 24 hours before `to`. The range can be at most 8 days."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "End of the range, not included. Default: now."
+          },
+          {
+            "name": "route",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Exact route prefix, such as `/orders`."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "2xx",
+                    "3xx",
+                    "4xx",
+                    "5xx",
+                    "limited"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                }
+              ]
+            },
+            "description": "A class, one status code, or `limited` for requests stopped by the rate limit. A 429 that came from the upstream is not `limited`."
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "API key id."
+          },
+          {
+            "name": "minLatencyMs",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "maxLatencyMs",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Pass back nextCursor, with `from` as the first page returned it and the same filters."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requests",
+                    "nextCursor",
+                    "from"
+                  ],
+                  "properties": {
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LoggedRequest"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Non-null whenever the page is full, so the last page may be followed by one empty page."
+                    },
+                    "from": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The start of the range that was used."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter, range or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query ran longer than 5 seconds (REQUESTS_TIMEOUT). Choose a shorter time range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/requests/pulse": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "operationId": "getRequestsPulse",
+        "summary": "What is happening now",
+        "description": "Minimum role: viewer (admin also allowed). The last 15 minutes, whatever range a page shows. Traffic is cached for 5 seconds, and the anomaly count is not.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "responses": {
+          "200": {
+            "description": "Pulse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "windowMinutes",
+                    "recent",
+                    "lastRequestAt",
+                    "hasProxied",
+                    "openAnomalies"
+                  ],
+                  "properties": {
+                    "windowMinutes": {
+                      "type": "integer"
+                    },
+                    "recent": {
+                      "type": "object",
+                      "required": [
+                        "requests",
+                        "failed",
+                        "limited",
+                        "worstRoute"
+                      ],
+                      "properties": {
+                        "requests": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "failed": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Answered with a 5xx."
+                        },
+                        "limited": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Stopped by the rate limit."
+                        },
+                        "worstRoute": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "description": "The route with the most failures, or null when nothing failed.",
+                          "required": [
+                            "routePrefix",
+                            "failed"
+                          ],
+                          "properties": {
+                            "routePrefix": {
+                              "type": "string"
+                            },
+                            "failed": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "lastRequestAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "Null when no request is in the logs, which are kept for 7 days."
+                    },
+                    "hasProxied": {
+                      "type": "boolean",
+                      "description": "Whether any request in the logs reached an upstream."
+                    },
+                    "openAnomalies": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100,
+                      "description": "Counted up to 100."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query ran longer than 5 seconds (REQUESTS_TIMEOUT). Choose a shorter time range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/requests/previous": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "operationId": "getPreviousTotals",
+        "summary": "Totals for the period before the one shown",
+        "description": "Minimum role: viewer (admin also allowed). For comparing with GET /analytics/overview at the same range. Cached for 60 seconds.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d"
+              ],
+              "default": "24h"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "range",
+                    "previous"
+                  ],
+                  "properties": {
+                    "range": {
+                      "type": "string",
+                      "enum": [
+                        "1h",
+                        "24h",
+                        "7d"
+                      ]
+                    },
+                    "previous": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Null when the logs do not reach back past the start of that period, because a partial period would make any traffic look like growth. Logs are kept for 7 days, so this is always null for 7d.",
+                      "required": [
+                        "requests",
+                        "failed",
+                        "limited",
+                        "p95LatencyMs"
+                      ],
+                      "properties": {
+                        "requests": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "failed": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "limited": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "p95LatencyMs": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter, range or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query ran longer than 5 seconds (REQUESTS_TIMEOUT). Choose a shorter time range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/requests/routes": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "operationId": "getRouteOutcomes",
+        "summary": "What became of the requests on each route",
+        "description": "Minimum role: viewer (admin also allowed). Up to 10 routes, those with most failures first, then those with most requests. Cached for 10 seconds.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d"
+              ],
+              "default": "24h"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "range",
+                    "routes"
+                  ],
+                  "properties": {
+                    "range": {
+                      "type": "string",
+                      "enum": [
+                        "1h",
+                        "24h",
+                        "7d"
+                      ]
+                    },
+                    "routes": {
+                      "type": "array",
+                      "maxItems": 10,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "routePrefix",
+                          "requests",
+                          "failed",
+                          "limited",
+                          "p95LatencyMs"
+                        ],
+                        "properties": {
+                          "routePrefix": {
+                            "type": "string"
+                          },
+                          "requests": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "failed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Answered with a 5xx."
+                          },
+                          "limited": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Stopped by the rate limit."
+                          },
+                          "p95LatencyMs": {
+                            "type": [
+                              "number",
+                              "null"
+                            ],
+                            "description": "Of requests that reached an upstream. Null when none did."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter, range or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query ran longer than 5 seconds (REQUESTS_TIMEOUT). Choose a shorter time range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/requests/{id}": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "operationId": "getRequest",
+        "summary": "One request from the log",
+        "description": "Minimum role: viewer (admin also allowed). With the anomaly it caused, if there is one.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The request id, as in the X-Request-Id response header."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request",
+                    "anomaly"
+                  ],
+                  "properties": {
+                    "request": {
+                      "$ref": "#/components/schemas/LoggedRequest"
+                    },
+                    "anomaly": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "required": [
+                        "id",
+                        "status",
+                        "message"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "$ref": "#/components/schemas/AnomalyStatus"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not in this workspace's logs, or older than 7 days (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
           }
         }
       }
@@ -6277,6 +6933,80 @@
                 }
               }
             }
+          }
+        }
+      },
+      "LoggedRequest": {
+        "type": "object",
+        "required": [
+          "requestId",
+          "createdAt",
+          "method",
+          "routePrefix",
+          "statusCode",
+          "latencyMs",
+          "requestBytes",
+          "responseBytes",
+          "rateLimited",
+          "upstreamCalled",
+          "apiKeyId",
+          "keyName",
+          "keyHint"
+        ],
+        "description": "What is recorded about a request. The full path, query, headers and bodies are not.",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "method": {
+            "type": "string"
+          },
+          "routePrefix": {
+            "type": "string",
+            "description": "First path segment."
+          },
+          "statusCode": {
+            "type": "integer"
+          },
+          "latencyMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requestBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "responseBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rateLimited": {
+            "type": "boolean"
+          },
+          "upstreamCalled": {
+            "type": "boolean",
+            "description": "False when the gateway answered by itself, as for a rate limit or an unknown route."
+          },
+          "apiKeyId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "keyName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keyHint": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

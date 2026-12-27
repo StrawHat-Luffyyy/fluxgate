@@ -27,7 +27,7 @@ test.describe("signup and login", () => {
     await expect(page.getByTestId("workspace-name")).toHaveText("Acme Payments");
     await expect(page.getByTestId("identity")).toContainText(email);
     await expect(page.getByTestId("identity")).toContainText("Admin");
-    await expect(page.getByText("No traffic in the last 24 hours")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No traffic yet" })).toBeVisible();
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/login$/);

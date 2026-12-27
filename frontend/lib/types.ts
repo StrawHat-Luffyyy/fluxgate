@@ -56,6 +56,86 @@ export interface AnalyticsOverview {
   }[];
 }
 
+/** What is happening now, whatever range a page shows. */
+export interface Pulse {
+  windowMinutes: number;
+  recent: {
+    requests: number;
+    failed: number;
+    limited: number;
+    worstRoute: { routePrefix: string; failed: number } | null;
+  };
+  /** Null when no request is in the logs, which are kept for 7 days. */
+  lastRequestAt: string | null;
+  /** Whether any of those reached an upstream. */
+  hasProxied: boolean;
+  /** Counted up to 100. */
+  openAnomalies: number;
+}
+
+export interface PreviousTotals {
+  range: AnalyticsRange;
+  /** Null when the logs do not cover the whole of the earlier period. */
+  previous: {
+    requests: number;
+    failed: number;
+    limited: number;
+    p95LatencyMs: number | null;
+  } | null;
+}
+
+export interface RouteOutcomes {
+  routePrefix: string;
+  requests: number;
+  failed: number;
+  limited: number;
+  p95LatencyMs: number | null;
+}
+
+export interface LoggedRequest {
+  requestId: string;
+  createdAt: string;
+  method: string;
+  routePrefix: string;
+  statusCode: number;
+  latencyMs: number;
+  requestBytes: number;
+  responseBytes: number;
+  rateLimited: boolean;
+  upstreamCalled: boolean;
+  apiKeyId: string;
+  keyName: string | null;
+  keyHint: string | null;
+}
+
+export interface RequestPage {
+  requests: LoggedRequest[];
+  nextCursor: string | null;
+  from: string;
+}
+
+export interface RequestDetail {
+  request: LoggedRequest;
+  anomaly: { id: string; status: AnomalyStatus; message: string } | null;
+}
+
+export interface AuditEvent {
+  id: string;
+  actorId: string;
+  actorEmail: string;
+  action: string;
+  targetId: string | null;
+  details: Record<string, unknown>;
+  ip: string | null;
+  requestId: string;
+  createdAt: string;
+}
+
+export interface AuditPage {
+  events: AuditEvent[];
+  nextCursor: string | null;
+}
+
 export interface GatewayRoute {
   id: string;
   tenantId: string;

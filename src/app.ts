@@ -19,6 +19,7 @@ import healthRouter from "./routes/health.js";
 import incidentsRouter from "./routes/incidents.js";
 import internalRouter from "./routes/internal.js";
 import { keysRouter } from "./routes/keys.js";
+import requestsRouter from "./routes/requests.js";
 import teamRouter from "./routes/team.js";
 import webhooksRouter from "./routes/webhooks.js";
 
@@ -142,6 +143,7 @@ app.route("/team", teamRouter);
 app.route("/admin", adminRouter);
 app.route("/webhooks", webhooksRouter);
 app.route("/analytics", analyticsRouter);
+app.route("/requests", requestsRouter);
 app.route("/anomalies", anomaliesRouter);
 app.route("/incidents", incidentsRouter);
 app.route("/audit", auditRouter);
