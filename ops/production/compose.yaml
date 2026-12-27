@@ -1,0 +1,274 @@
+# Production reference for one host: everything behind a TLS proxy, with only the proxy
+# published. docs/Runbook.md says how to use it. The demo is ../../docker-compose.yml.
+name: fluxgate-production
+
+x-service: &service
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-with-secrets: &with-secrets
+  - source: with-secrets
+    target: /with-secrets.sh
+
+services:
+  proxy:
+    <<: *service
+    image: caddy:2.11.9-alpine
+    # Runs as root, so only this one capability is left to it.
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
+    environment:
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:?}
+      API_ORIGIN: ${API_ORIGIN:?}
+      TLS: ${TLS:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    deploy: { resources: { limits: { cpus: "1", memory: 256M, pids: 256 } } }
+    depends_on:
+      gateway: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+
+  # One shot. The gateway does not start until this has succeeded.
+  migrate:
+    <<: *service
+    image: ${GATEWAY_IMAGE:?}
+    restart: "no"
+    read_only: true
+    entrypoint: ["dumb-init", "--", "/bin/sh", "/with-secrets.sh"]
+    command: ["node", "dist/db/migrate.js"]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets: [database_url]
+    configs: *with-secrets
+    healthcheck: { disable: true }
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "1", memory: 256M, pids: 256 } } }
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  gateway:
+    <<: *service
+    image: ${GATEWAY_IMAGE:?}
+    read_only: true
+    entrypoint: ["dumb-init", "--", "/bin/sh", "/with-secrets.sh"]
+    command: ["node", "dist/server.js"]
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      KAFKA_BROKER: redpanda:9092
+      CORS_ORIGINS: ${DASHBOARD_ORIGIN:?}
+      # Only safe because nothing but the proxy is published, and the proxy sets
+      # X-Forwarded-For itself. Without it, all clients would share the proxy's address.
+      TRUST_PROXY: "true"
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL_FILE: /run/secrets/redis_url
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      INTERNAL_ALERT_SECRET_FILE: /run/secrets/internal_alert_secret
+      SECRETS_ENCRYPTION_KEY_FILE: /run/secrets/secrets_encryption_key
+      SECRETS_ENCRYPTION_PREVIOUS_KEYS_FILE: /run/secrets/secrets_encryption_previous_keys
+      METRICS_TOKEN_FILE: /run/secrets/metrics_token
+    secrets:
+      - database_url
+      - redis_url
+      - jwt_secret
+      - internal_alert_secret
+      - secrets_encryption_key
+      - secrets_encryption_previous_keys
+      - metrics_token
+    configs: *with-secrets
+    # Readiness, not the image's liveness, so that `up --wait` means it can serve. Compose
+    # does not restart unhealthy containers, so a database outage restarts nothing.
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:3000/health/ready"]
+      interval: 5s
+      timeout: 4s
+      start_period: 30s
+      retries: 6
+    # The gateway gives itself 25 seconds to finish requests and flush telemetry.
+    stop_grace_period: 30s
+    networks: [edge, data]
+    deploy: { resources: { limits: { cpus: "2", memory: 768M, pids: 256 } } }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      kafka-topics: { condition: service_completed_successfully }
+
+  frontend:
+    <<: *service
+    image: ${FRONTEND_IMAGE:?}
+    read_only: true
+    environment:
+      PUBLIC_API_URL: ${API_ORIGIN:?}
+    networks: [edge]
+    deploy: { resources: { limits: { cpus: "1", memory: 384M, pids: 256 } } }
+
+  ai-service:
+    <<: *service
+    image: ${AI_SERVICE_IMAGE:?}
+    read_only: true
+    tmpfs: [/tmp]
+    entrypoint: ["/bin/sh", "/with-secrets.sh"]
+    command: ["python", "consumer.py"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      ALERT_ENDPOINT: http://gateway:3000/internal/alerts
+      INTERNAL_ALERT_SECRET_FILE: /run/secrets/internal_alert_secret
+    secrets: [internal_alert_secret]
+    configs: *with-secrets
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "1", memory: 1G, pids: 256 } } }
+    depends_on:
+      gateway: { condition: service_healthy }
+
+  postgres:
+    <<: *service
+    image: postgres:16.16-alpine
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, "/run/postgresql:uid=70,gid=70,mode=0775"]
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: fluxgate
+      POSTGRES_DB: fluxgate
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first-time setup it only listens on its socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fluxgate"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 60s
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "2", memory: 1G, pids: 256 } } }
+
+  # Holds caches, rate-limit buckets and the webhook queue. All of it is rebuilt from
+  # Postgres, so it is not saved to disk.
+  redis:
+    <<: *service
+    image: redis:7.4.12-alpine
+    user: redis
+    read_only: true
+    entrypoint: ["/bin/sh", "-c"]
+    # Through standard input, so that the password is not in the process list.
+    command:
+      - |
+        exec redis-server - <<CONFIG
+        requirepass $$(cat /run/secrets/redis_password)
+        save ""
+        maxmemory 256mb
+        maxmemory-policy noeviction
+        CONFIG
+    secrets: [redis_password]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "1", memory: 384M, pids: 256 } } }
+
+  redpanda:
+    <<: *service
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --kafka-addr=0.0.0.0:9092
+      - --advertise-kafka-addr=redpanda:9092
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health --exit-when-healthy --watch=false | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "1", memory: 1536M, pids: 256 } } }
+
+  # One shot. Outside Redpanda's development mode, producing does not create a topic.
+  kafka-topics:
+    <<: *service
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for topic in gateway.traffic.logs gateway.traffic.dlq; do
+          rpk topic describe "$$topic" --brokers redpanda:9092 > /dev/null 2>&1 ||
+            rpk topic create "$$topic" --brokers redpanda:9092 --partitions 3 || exit 1
+        done
+    networks: [data]
+    deploy: { resources: { limits: { cpus: "1", memory: 256M, pids: 256 } } }
+    depends_on:
+      redpanda: { condition: service_healthy }
+
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v2.55.1
+    read_only: true
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=5GB
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    secrets: [metrics_token]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data, monitoring]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 512M, pids: 256 } } }
+
+networks:
+  # The gateway calls tenants' upstreams and webhook receivers through this one.
+  edge:
+  # No way out to the internet, and nothing on it can be published.
+  data:
+    internal: true
+  monitoring:
+
+volumes:
+  caddy-data:
+  caddy-config:
+  postgres-data:
+  redpanda-data:
+  prometheus-data:
+
+configs:
+  with-secrets:
+    file: ./with-secrets.sh
+
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  database_url: { file: ./secrets/database_url }
+  redis_password: { file: ./secrets/redis_password }
+  redis_url: { file: ./secrets/redis_url }
+  jwt_secret: { file: ./secrets/jwt_secret }
+  internal_alert_secret: { file: ./secrets/internal_alert_secret }
+  secrets_encryption_key: { file: ./secrets/secrets_encryption_key }
+  secrets_encryption_previous_keys: { file: ./secrets/secrets_encryption_previous_keys }
+  metrics_token: { file: ./secrets/metrics_token }

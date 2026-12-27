@@ -121,10 +121,10 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-      args:
-        NEXT_PUBLIC_API_URL: http://localhost:3000
     image: fluxgate-frontend
     restart: unless-stopped
+    environment:
+      PUBLIC_API_URL: http://localhost:3000
     ports:
       - "127.0.0.1:3001:3001"
     depends_on:

@@ -1,0 +1,136 @@
+# How to run this is at the top of alerts.yml.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: the gateway stops answering
+    interval: 15s
+    input_series:
+      - series: 'up{job="fluxgate-gateway",instance="gateway:3000"}'
+        values: "1x8 0x20"
+    alert_rule_test:
+      - { eval_time: 2m, alertname: FluxGateDown, exp_alerts: [] }
+      # Down, but not yet for a minute.
+      - { eval_time: 2m45s, alertname: FluxGateDown, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: FluxGateDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: fluxgate-gateway, instance: "gateway:3000" }
+            exp_annotations:
+              summary: Prometheus cannot read metrics from gateway:3000
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatedown
+
+  - name: one proxied request in ten fails
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_http_requests_total{method="GET",route="/gateway/*",status_code="200"}'
+        values: "0+270x60"
+      - series: 'fluxgate_http_requests_total{method="POST",route="/gateway/*",status_code="502"}'
+        values: "0+30x60"
+    alert_rule_test:
+      - { eval_time: 4m, alertname: FluxGateHighErrorRate, exp_alerts: [] }
+      - eval_time: 10m
+        alertname: FluxGateHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "10% of proxied requests are failing"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatehigherrorrate
+
+  - name: errors that should not raise the error rate
+    interval: 15s
+    input_series:
+      # Below 5%.
+      - series: 'fluxgate_http_requests_total{method="GET",route="/gateway/*",status_code="200"}'
+        values: "0+300x60"
+      - series: 'fluxgate_http_requests_total{method="GET",route="/gateway/*",status_code="502"}'
+        values: "0+12x60"
+      # Rejected clients are not failures of the gateway.
+      - series: 'fluxgate_http_requests_total{method="GET",route="/gateway/*",status_code="429"}'
+        values: "0+300x60"
+      # Not proxied traffic.
+      - series: 'fluxgate_http_requests_total{method="GET",route="/health/ready",status_code="503"}'
+        values: "0+300x60"
+    alert_rule_test:
+      - { eval_time: 14m, alertname: FluxGateHighErrorRate, exp_alerts: [] }
+
+  - name: every request fails, but there are only four a minute
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_http_requests_total{method="GET",route="/gateway/*",status_code="502"}'
+        values: "0+1x60"
+    alert_rule_test:
+      - { eval_time: 14m, alertname: FluxGateHighErrorRate, exp_alerts: [] }
+
+  - name: the rate limiter fails open for a while, then recovers
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_rate_limit_fail_open_total{instance="gateway:3000"}'
+        values: "0x8 0+5x12 60x40"
+    alert_rule_test:
+      - { eval_time: 2m, alertname: FluxGateRateLimiterFailingOpen, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: FluxGateRateLimiterFailingOpen
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: "gateway:3000" }
+            exp_annotations:
+              summary: Rate limits are not enforced on gateway:3000
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateratelimiterfailingopen
+      - { eval_time: 12m, alertname: FluxGateRateLimiterFailingOpen, exp_alerts: [] }
+
+  - name: telemetry is dropped in one burst, which creates the series
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_telemetry_dropped_total{instance="gateway:3000",sink="kafka"}'
+        values: "_x20 700x80"
+    alert_rule_test:
+      - { eval_time: 4m, alertname: FluxGateTelemetryDropped, exp_alerts: [] }
+      - eval_time: 6m
+        alertname: FluxGateTelemetryDropped
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "gateway:3000", sink: kafka }
+            exp_annotations:
+              summary: gateway:3000 is losing records meant for kafka
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatetelemetrydropped
+      - { eval_time: 20m, alertname: FluxGateTelemetryDropped, exp_alerts: [] }
+
+  - name: telemetry is dropped again later
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_telemetry_dropped_total{instance="gateway:3000",sink="postgres"}'
+        values: "3x80 3+2x10 23x60"
+    alert_rule_test:
+      - { eval_time: 19m, alertname: FluxGateTelemetryDropped, exp_alerts: [] }
+      - eval_time: 22m
+        alertname: FluxGateTelemetryDropped
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "gateway:3000", sink: postgres }
+            exp_annotations:
+              summary: gateway:3000 is losing records meant for postgres
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatetelemetrydropped
+
+  - name: webhooks pile up, reported by two instances sharing one queue
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_webhook_queue_depth{instance="a:3000",state="waiting"}'
+        values: "80x80"
+      - series: 'fluxgate_webhook_queue_depth{instance="b:3000",state="waiting"}'
+        values: "80x80"
+      - series: 'fluxgate_webhook_queue_depth{instance="a:3000",state="delayed"}'
+        values: "0x20 40x60"
+      # Not waiting for anything.
+      - series: 'fluxgate_webhook_queue_depth{instance="a:3000",state="active"}'
+        values: "500x80"
+    alert_rule_test:
+      # 80 waiting, counted once although two instances report it.
+      - { eval_time: 5m, alertname: FluxGateWebhookBacklog, exp_alerts: [] }
+      - { eval_time: 12m, alertname: FluxGateWebhookBacklog, exp_alerts: [] }
+      - eval_time: 16m
+        alertname: FluxGateWebhookBacklog
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "120 webhook deliveries are waiting"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatewebhookbacklog

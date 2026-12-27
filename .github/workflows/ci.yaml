@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A push to main runs these through release.yaml, which publishes only if they all pass.
+  workflow_call:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
     branches: [main, develop]
 
@@ -45,8 +47,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Type check
-        run: pnpm exec tsc --noEmit
+      - name: Type check, tests and scripts included
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
 
       - name: Unit tests (no services)
         run: pnpm test
@@ -195,7 +200,27 @@ jobs:
         run: python -m pytest --cov=. --cov-report=term-missing
 
   # -----------------------------------------------
-  # Docker: build all images, start the whole demo, and prove it works
+  # Alert rules: syntax, and when each one fires
+  # -----------------------------------------------
+  alerts:
+    name: Alert rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Test the rules
+        run: >
+          docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool
+          prom/prometheus:v2.55.1 test rules alerts.test.yml
+
+  # -----------------------------------------------
+  # Docker: build all images, start the whole demo, and prove it works. Then the same images
+  # as docs/Runbook.md deploys them.
   # -----------------------------------------------
   docker:
     name: Docker demo
@@ -220,25 +245,49 @@ jobs:
             test "$user" = "fluxgate"
           done
 
-      - name: Demo traffic produces a real anomaly and webhook delivery
+      - name: Demo traffic produces a real incident and webhook delivery
         run: |
           curl -sf -c /tmp/session -X POST http://localhost:3000/auth/login \
             -H 'Content-Type: application/json' \
             -d '{"email":"admin@fluxgate-demo.example.com","password":"fluxgate-demo-password"}' > /dev/null
           for _ in $(seq 1 60); do
-            anomalies=$(curl -sf -b /tmp/session http://localhost:3000/anomalies | jq '.anomalies | length')
+            incidents=$(curl -sf -b /tmp/session http://localhost:3000/incidents | jq '.incidents | length')
             deliveries=$(curl -sf -b /tmp/session http://localhost:3000/webhooks/deliveries | jq '[.deliveries[] | select(.status == "delivered")] | length')
-            echo "anomalies=$anomalies delivered=$deliveries"
-            if [ "$anomalies" -gt 0 ] && [ "$deliveries" -gt 0 ]; then exit 0; fi
+            echo "incidents=$incidents delivered=$deliveries"
+            if [ "$incidents" -gt 0 ] && [ "$deliveries" -gt 0 ]; then exit 0; fi
             sleep 5
           done
           exit 1
 
-      - name: Prometheus scrapes the gateway and Grafana has the dashboard
+      - name: Prometheus scrapes the gateway and consumer, and Grafana has the dashboard
         run: |
-          curl -sf http://localhost:9090/api/v1/targets | jq -e '.data.activeTargets[0].health == "up"'
+          curl -sf http://localhost:9090/api/v1/targets | jq -e '.data.activeTargets | length == 2 and all(.health == "up")'
           curl -sf http://localhost:3002/api/dashboards/uid/fluxgate-gateway | jq -e '.dashboard.panels | length > 0'
 
       - name: Logs on failure
         if: failure()
         run: docker compose --profile full logs --tail=100
+
+      - name: Stop the demo
+        run: docker compose --profile full down
+
+      - name: Rehearse a production deployment behind TLS
+        working-directory: ops/production
+        env:
+          COMPOSE_FILE: compose.yaml:compose.rehearsal.yaml
+          COMPOSE_ENV_FILES: settings,images
+        run: |
+          cp settings.rehearsal settings
+          printf '%s\n' GATEWAY_IMAGE=fluxgate-gateway FRONTEND_IMAGE=fluxgate-frontend AI_SERVICE_IMAGE=fluxgate-ai-service > images
+          sh generate-secrets.sh
+          docker compose up -d --wait --wait-timeout 300
+          docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt ca.crt
+          node --env-file=settings rehearse.mjs
+
+      - name: Rehearsal logs on failure
+        if: failure()
+        working-directory: ops/production
+        env:
+          COMPOSE_FILE: compose.yaml:compose.rehearsal.yaml
+          COMPOSE_ENV_FILES: settings,images
+        run: docker compose logs --tail=100

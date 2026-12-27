@@ -1,0 +1,6 @@
+/settings
+/images
+/images.*
+/secrets/
+/backups/
+/ca.crt

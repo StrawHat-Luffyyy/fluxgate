@@ -1,0 +1,41 @@
+{
+	admin off
+	servers {
+		# HTTP/3 would need a UDP port published as well.
+		protocols h1 h2
+	}
+}
+
+(upstream) {
+	# The gateway runs with TRUST_PROXY, so it believes these headers. Each is set or removed
+	# here, because a client can send anything: a forged address would get around throttling,
+	# and a chosen trace id could join someone's logs to another tenant's.
+	#
+	# With another proxy or a CDN in front of this one, list its addresses in the servers block
+	# above: `trusted_proxies static <ranges>` and `trusted_proxies_strict`. Without the first,
+	# client_ip is that proxy. Without the second, it is whatever the client claimed.
+	header_up X-Forwarded-For {client_ip}
+	header_up -Traceparent
+	header_up -Tracestate
+	# Holds requests while a container is replaced. Only failed connections are retried, so
+	# nothing is sent twice.
+	lb_try_duration 20s
+	lb_try_interval 250ms
+}
+
+{$API_ORIGIN} {
+	tls {$TLS}
+	# Both need a credential as well. Prometheus and ai-service reach them on the inside.
+	@internal path /metrics /internal /internal/*
+	respond @internal 404
+	reverse_proxy gateway:3000 {
+		import upstream
+	}
+}
+
+{$DASHBOARD_ORIGIN} {
+	tls {$TLS}
+	reverse_proxy frontend:3001 {
+		import upstream
+	}
+}

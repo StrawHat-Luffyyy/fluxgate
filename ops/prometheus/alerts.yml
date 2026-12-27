@@ -1,0 +1,60 @@
+# Each alert links to its entry in docs/Runbook.md, and tests/unit/alerts.test.ts checks
+# that the entry and every metric exist. The rules themselves are tested by alerts.test.yml:
+#   docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool \
+#     prom/prometheus:v2.55.1 test rules alerts.test.yml
+groups:
+  - name: fluxgate
+    rules:
+      - alert: FluxGateDown
+        # Also covers a wrong metrics token. The other alerts cannot fire without data.
+        expr: up{job="fluxgate-gateway"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: Prometheus cannot read metrics from {{ $labels.instance }}
+          runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatedown
+
+      - alert: FluxGateHighErrorRate
+        # The second half needs about one request a second, so that a single failure on a
+        # quiet gateway does not count as a high rate.
+        expr: |
+          sum(rate(fluxgate_http_requests_total{route=~"/gateway.*",status_code=~"5.."}[5m]))
+            / sum(rate(fluxgate_http_requests_total{route=~"/gateway.*"}[5m])) > 0.05
+          and sum(rate(fluxgate_http_requests_total{route=~"/gateway.*"}[5m])) > 1
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of proxied requests are failing"
+          runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatehigherrorrate
+
+      - alert: FluxGateRateLimiterFailingOpen
+        expr: sum by (instance) (increase(fluxgate_rate_limit_fail_open_total[2m])) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: Rate limits are not enforced on {{ $labels.instance }}
+          runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateratelimiterfailingopen
+
+      - alert: FluxGateTelemetryDropped
+        # This counter has no series until the first drop, and increase() cannot see a series
+        # appear. The second half does.
+        expr: |
+          sum by (instance, sink) (increase(fluxgate_telemetry_dropped_total[10m])) > 0
+          or
+          sum by (instance, sink) (
+            fluxgate_telemetry_dropped_total unless fluxgate_telemetry_dropped_total offset 10m
+          ) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} is losing records meant for {{ $labels.sink }}"
+          runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatetelemetrydropped
+
+      - alert: FluxGateWebhookBacklog
+        # Every instance reports the same shared queue, so max rather than sum. Delayed jobs
+        # are waiting to be retried.
+        expr: sum(max by (state) (fluxgate_webhook_queue_depth{state=~"waiting|delayed"})) > 100
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} webhook deliveries are waiting"
+          runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatewebhookbacklog

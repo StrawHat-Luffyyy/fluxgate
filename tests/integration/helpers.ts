@@ -44,7 +44,7 @@ export const post = (path: string, body?: unknown, ip?: string) =>
 
 const signedIn = (res: Response) => {
   const cookie = res.headers.get("set-cookie")!.split(";")[0];
-  const request = (method: string, path: string, body?: unknown) =>
+  const request = async (method: string, path: string, body?: unknown) =>
     app.request(path, {
       method,
       headers: { "Content-Type": "application/json", Cookie: cookie },
