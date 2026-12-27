@@ -14,6 +14,7 @@ import { redis } from "./redis/client.js";
 import { startInvalidationListener, stopInvalidationListener } from "./redis/invalidationListener.js";
 import { markDraining } from "./services/health.service.js";
 import { startKeyUsageWriter, stopKeyUsageWriter } from "./services/keyUsage.service.js";
+import { startIncidentSweeper, stopIncidentSweeper } from "./services/incident.service.js";
 
 const log = createChildLogger("server");
 
@@ -29,6 +30,7 @@ startProducer();
 startRequestLogWriter();
 startInvalidationListener();
 startKeyUsageWriter();
+startIncidentSweeper();
 const worker = startWebhookWorker();
 
 const server: ServerType = serve({
@@ -80,6 +82,7 @@ const shutdown = async (reason: string, exitCode = 0) => {
     // Order matters: stop taking requests first, because they are what produces
     // telemetry and webhook jobs, then close what those depend on.
     await closeServer();
+    stopIncidentSweeper();
     await worker.close();
     await closeWebhookQueue();
     await stopProducer();

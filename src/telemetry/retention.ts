@@ -5,6 +5,7 @@ import {
   accountLinks,
   anomalies,
   auditEvents,
+  incidents,
   requestKeyRollups,
   requestLogs,
   requestRollups,
@@ -19,6 +20,7 @@ const log = createChildLogger("retention");
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_DAYS = 7;
 export const ANOMALY_RETENTION_DAYS = 90;
+export const INCIDENT_RETENTION_DAYS = 90;
 export const DELIVERY_RETENTION_DAYS = 30;
 export const AUDIT_RETENTION_DAYS = 365;
 
@@ -43,6 +45,8 @@ const POLICIES: Policy[] = [
   { table: requestRollups, age: requestRollups.hour, maxAgeMs: RETENTION_DAYS * DAY_MS },
   { table: requestKeyRollups, age: requestKeyRollups.hour, maxAgeMs: RETENTION_DAYS * DAY_MS },
   { table: anomalies, age: anomalies.detectedAt, maxAgeMs: ANOMALY_RETENTION_DAYS * DAY_MS },
+  // An open incident has no resolved_at, so it is never old enough.
+  { table: incidents, age: incidents.resolvedAt, maxAgeMs: INCIDENT_RETENTION_DAYS * DAY_MS },
   { table: webhookDeliveries, age: webhookDeliveries.createdAt, maxAgeMs: DELIVERY_RETENTION_DAYS * DAY_MS },
   { table: auditEvents, age: auditEvents.createdAt, maxAgeMs: AUDIT_RETENTION_DAYS * DAY_MS },
   // Both are refused once expired, so this only keeps the tables small.

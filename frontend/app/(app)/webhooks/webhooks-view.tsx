@@ -96,7 +96,7 @@ function EndpointDialog({
     <Modal
       open
       title={endpoint ? "Edit endpoint" : "Add endpoint"}
-      description="FluxGate POSTs a signed JSON payload here when an anomaly is detected."
+      description="FluxGate POSTs a signed JSON payload here when an incident opens, and again when it is resolved."
       onClose={onClose}
       onSubmit={submit}
       footer={
@@ -352,7 +352,7 @@ export function WebhooksView() {
     <>
       <PageHeader
         title="Webhooks"
-        description="Get notified of anomalies at your own endpoints. Every payload is signed."
+        description="Get notified at your own endpoints when an incident opens and when it is resolved. Every payload is signed."
         actions={
           canEdit ? (
             <Button variant="primary" onClick={() => setAdding(true)}>

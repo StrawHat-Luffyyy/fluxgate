@@ -300,6 +300,59 @@ export const requestKeyRollups = pgTable(
   ],
 );
 
+export const incidentStatusEnum = pgEnum("incident_status", ["open", "acknowledged", "resolved"]);
+
+export const incidents = pgTable(
+  "incidents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .references(() => tenants.id, { onDelete: "cascade" })
+      .notNull(),
+    // Empty when the alert did not name a route, as from an older consumer. Not null,
+    // because the unique index below would let any number of nulls through.
+    routePrefix: text("route_prefix").notNull(),
+    signal: text("signal").notNull(),
+    status: incidentStatusEnum("status").notNull().default("open"),
+    detector: text("detector").notNull(),
+    summary: text("summary").notNull(),
+    // What the numbers below measure: "share", "p50", "p90", "requests_per_minute", a feature.
+    statistic: text("statistic").notNull(),
+    baseline: doublePrecision("baseline"),
+    threshold: doublePrecision("threshold"),
+    observed: doublePrecision("observed").notNull(),
+    peak: doublePrecision("peak").notNull(),
+    // Flagged requests. Stays 0 for a window detector, which judges minutes.
+    eventCount: bigint("event_count", { mode: "number" }).notNull().default(0),
+    requestIds: jsonb("request_ids").$type<string[]>().notNull(),
+    // These three are event time, from the requests themselves.
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    // The incident resolves itself if nothing more is heard of it by then.
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolution: text("resolution"),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+    acknowledgedBy: text("acknowledged_by"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // What makes opening an incident idempotent, whatever the consumer or a second
+    // gateway does.
+    uniqueIndex("incidents_one_open_idx")
+      .on(table.tenantId, table.routePrefix, table.signal)
+      .where(sql`status <> 'resolved'`),
+    index("incidents_key_created_idx").on(table.tenantId, table.routePrefix, table.signal, table.createdAt),
+    index("incidents_tenant_started_idx").on(table.tenantId, table.startedAt, table.id),
+    index("incidents_expiry_idx").on(table.expiresAt).where(sql`status <> 'resolved'`),
+    // For retention, which deletes by age across tenants.
+    index("incidents_resolved_idx").on(table.resolvedAt),
+  ],
+);
+
 export const anomalyStatusEnum = pgEnum("anomaly_status", [
   "open",
   "acknowledged",
@@ -313,6 +366,8 @@ export const anomalies = pgTable(
     tenantId: uuid("tenant_id")
       .references(() => tenants.id, { onDelete: "cascade" })
       .notNull(),
+    // The incident this request is evidence of. Null for rows from before incidents.
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "set null" }),
     requestId: text("request_id").notNull(),
     status: anomalyStatusEnum("status").notNull().default("open"),
     detector: text("detector").notNull(),
@@ -332,5 +387,6 @@ export const anomalies = pgTable(
     index("anomalies_tenant_detected_idx").on(table.tenantId, table.detectedAt),
     // For retention, which deletes by age across tenants.
     index("anomalies_detected_idx").on(table.detectedAt),
+    index("anomalies_incident_idx").on(table.incidentId),
   ],
 );

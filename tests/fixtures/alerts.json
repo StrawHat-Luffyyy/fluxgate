@@ -1,0 +1,115 @@
+{
+  "fromBeforeIncidents": {
+    "tenantId": "7b1c6a52-6a0b-4a53-9a43-0c2f3b1f5a10",
+    "alertType": "anomaly_detected",
+    "requestId": "0e1f7f0e-8a44-4d5e-8f1e-0a4c2f7b9d22",
+    "score": -0.1,
+    "modelVersion": "v3-synthetic-20261106",
+    "topFeature": "latencyMs",
+    "topFeatureValue": 30000.0,
+    "attribution": {
+      "requestByteSize": 0.0,
+      "responseByteSize": 0.1,
+      "latencyMs": -0.4
+    },
+    "features": {
+      "requestByteSize": 0.0,
+      "responseByteSize": 5.0,
+      "latencyMs": 30000.0
+    },
+    "detector": "range_guard",
+    "message": "Latency 30,000 ms exceeds the range guard limit 14,480 ms (a multiple of the largest value in the training data); the Isolation Forest did not flag it",
+    "detectedAt": "2025-02-20T00:00:00.000Z"
+  },
+  "request": {
+    "tenantId": "7b1c6a52-6a0b-4a53-9a43-0c2f3b1f5a10",
+    "alertType": "anomaly_detected",
+    "requestId": "5f0c7e0e-4a44-4d5e-8f1e-0a4c2f7b9d11",
+    "score": -0.05,
+    "modelVersion": "v-test",
+    "topFeature": "responseByteSize",
+    "topFeatureValue": 3145728.0,
+    "attribution": {
+      "requestByteSize": 0.01,
+      "responseByteSize": -0.4,
+      "latencyMs": 0.02
+    },
+    "features": {
+      "requestByteSize": 0.0,
+      "responseByteSize": 3145728.0,
+      "latencyMs": 80.0
+    },
+    "detector": "range_guard",
+    "message": "Response size 3,145,728 bytes on /svc, where the largest in the last hour was 3,000 bytes. It is over the range guard limit; the Isolation Forest also finds it abnormal",
+    "detectedAt": "2025-02-19T21:20:13.000Z",
+    "signal": "payload",
+    "occurredAt": "2025-02-19T21:20:12.345Z",
+    "occurrences": 3,
+    "baseline": 3000.0,
+    "threshold": 100000.0,
+    "routePrefix": "/svc"
+  },
+  "windowFiring": {
+    "tenantId": "7b1c6a52-6a0b-4a53-9a43-0c2f3b1f5a10",
+    "alertType": "anomaly_detected",
+    "requestId": "error_rate:29000000:/orders",
+    "score": 0.0,
+    "modelVersion": "v-test",
+    "topFeature": "error_rate",
+    "topFeatureValue": 0.5,
+    "attribution": {},
+    "features": {},
+    "detector": "range_guard",
+    "message": "50.0% of requests to /orders failed with a server error, where 1.0% is usual",
+    "detectedAt": "2025-02-19T21:23:20.000Z",
+    "signal": "error_rate",
+    "baseline": 0.01,
+    "threshold": 0.12,
+    "window": {
+      "state": "firing",
+      "startedAt": "2025-02-19T21:20:00.000Z",
+      "windowEnd": "2025-02-19T21:23:00.000Z",
+      "endedAt": "2025-02-19T21:23:00.000Z",
+      "observed": 0.5,
+      "peak": 0.6,
+      "statistic": "share",
+      "requestIds": [
+        "a",
+        "b"
+      ]
+    },
+    "routePrefix": "/orders"
+  },
+  "windowResolved": {
+    "tenantId": "7b1c6a52-6a0b-4a53-9a43-0c2f3b1f5a10",
+    "alertType": "anomaly_detected",
+    "requestId": "error_rate:29000000:/orders",
+    "score": 0.0,
+    "modelVersion": "v-test",
+    "topFeature": "error_rate",
+    "topFeatureValue": 0.0,
+    "attribution": {},
+    "features": {},
+    "detector": "range_guard",
+    "message": "0.0% of requests to /orders failed with a server error, where 1.0% is usual",
+    "detectedAt": "2025-02-19T21:23:20.000Z",
+    "signal": "error_rate",
+    "baseline": 0.01,
+    "threshold": 0.12,
+    "window": {
+      "state": "resolved",
+      "startedAt": "2025-02-19T21:20:00.000Z",
+      "windowEnd": "2025-02-19T21:40:00.000Z",
+      "endedAt": "2025-02-19T21:23:00.000Z",
+      "observed": 0.0,
+      "peak": 0.6,
+      "statistic": "share",
+      "requestIds": [
+        "a",
+        "b"
+      ],
+      "resolution": "recovered"
+    },
+    "routePrefix": "/orders"
+  }
+}

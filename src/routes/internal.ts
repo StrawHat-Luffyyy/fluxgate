@@ -3,21 +3,52 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { currentRequestContext, runWithRequestContext } from "../lib/requestContext.js";
 import { verifySignature } from "../lib/signature.js";
-import { recordAnomaly } from "../services/anomaly.service.js";
+import { recordAlert } from "../services/anomaly.service.js";
 
-const alertSchema = z.object({
+// Postgres stores no NUL in text. Rejected here it is a 400, which the consumer puts aside;
+// from the database it would be a 500, which it retries for ever.
+const text = (min: number, max: number) =>
+  z.string().min(min).max(max).refine((value) => !value.includes("\0"), "Must not contain NUL");
+const time = z.iso.datetime({ offset: true });
+const values = z.record(text(1, 64), z.number());
+
+// Names are bounded text and not enums, except where this gateway has to act on them: a
+// newer consumer may know signals that it does not. See docs/adr/0005.
+export const alertSchema = z.object({
   tenantId: z.uuid(),
-  alertType: z.string().min(1).max(64),
-  requestId: z.string().min(1).max(128),
-  detector: z.enum(["forest", "range_guard"]),
+  alertType: text(1, 64),
+  requestId: text(1, 128),
+  detector: text(1, 64),
   score: z.number(),
-  modelVersion: z.string().min(1).max(128),
-  topFeature: z.string().min(1).max(64),
+  modelVersion: text(1, 128),
+  topFeature: text(1, 64),
   topFeatureValue: z.number(),
-  attribution: z.record(z.string(), z.number()),
-  features: z.record(z.string(), z.number()),
-  message: z.string().max(1024),
-  detectedAt: z.iso.datetime({ offset: true }),
+  attribution: values,
+  features: values,
+  message: text(0, 1024),
+  detectedAt: time,
+
+  // From here on optional, because an older consumer does not send them.
+  signal: text(1, 64).optional(),
+  routePrefix: text(1, 256).optional(),
+  occurredAt: time.optional(),
+  occurrences: z.number().int().min(1).max(1_000_000_000).optional(),
+  baseline: z.number().optional(),
+  threshold: z.number().optional(),
+  // Set when a window detector is reporting, and not a single request.
+  window: z
+    .object({
+      state: z.enum(["firing", "resolved"]),
+      startedAt: time,
+      windowEnd: time,
+      endedAt: time,
+      observed: z.number(),
+      peak: z.number(),
+      statistic: text(1, 64),
+      requestIds: z.array(text(1, 128)).max(20),
+      resolution: text(1, 64).optional(),
+    })
+    .optional(),
 });
 
 const internalRouter = new Hono();
@@ -50,9 +81,9 @@ internalRouter.post("/alerts", async (c) => {
   const context = currentRequestContext();
   const outcome = context
     ? await runWithRequestContext({ ...context, requestId: result.data.requestId }, () =>
-        recordAnomaly(result.data),
+        recordAlert(result.data),
       )
-    : await recordAnomaly(result.data);
+    : await recordAlert(result.data);
   return c.json({ success: true, ...outcome }, 202);
 });
 

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { verifySignature } from "../../src/lib/signature.js";
 import {
   apiClient,
+  freePort,
   provisionTenant,
   startConsumer,
   startGateway,
@@ -14,8 +15,10 @@ import {
 // No mocks: a real gateway process, real Redis, Postgres and Kafka, the real Python
 // consumer with the shipped model, and real HTTP servers as upstream and receiver.
 
-const GATEWAY_PORT = 3101;
+const GATEWAY_PORT = await freePort();
+const HEALTH_PORT = await freePort();
 const BASE_URL = `http://127.0.0.1:${GATEWAY_PORT}`;
+const HEALTH_URL = `http://127.0.0.1:${HEALTH_PORT}`;
 const RUN_ID = crypto.randomUUID().slice(0, 8);
 const TOPIC = `e2e.traffic.${RUN_ID}`;
 const DLQ_TOPIC = `e2e.dlq.${RUN_ID}`;
@@ -75,10 +78,10 @@ describe("gateway to Kafka to consumer to alert to webhook", () => {
       KAFKA_DLQ_TOPIC: DLQ_TOPIC,
       KAFKA_GROUP_ID: `e2e-${RUN_ID}`,
       ALERT_ENDPOINT: `${BASE_URL}/internal/alerts`,
-      HEALTH_PORT: "18091",
+      HEALTH_PORT: String(HEALTH_PORT),
     });
     await waitFor("consumer health", async () => {
-      const res = await fetch("http://127.0.0.1:18091/health");
+      const res = await fetch(`${HEALTH_URL}/health`);
       return res.status === 200;
     });
   });
@@ -115,7 +118,7 @@ describe("gateway to Kafka to consumer to alert to webhook", () => {
     const requestId = outlier.headers.get("x-request-id");
 
     const received = await waitFor("webhook delivery", async () =>
-      webhooks.find((w) => w.headers["x-fluxgate-event"] === "anomaly.detected"),
+      webhooks.find((w) => w.headers["x-fluxgate-event"] === "incident.opened"),
     );
 
     // The webhook verifies with the secret shown at creation.
@@ -125,15 +128,28 @@ describe("gateway to Kafka to consumer to alert to webhook", () => {
 
     const event = JSON.parse(received.body) as {
       type: string;
-      data: { requestId: string; topFeature: string; topFeatureValue: number; detector: string };
+      data: Record<string, unknown> & { incidentId: string };
     };
-    expect(event.type).toBe("anomaly.detected");
-    expect(event.data.requestId).toBe(requestId);
-    expect(event.data.topFeature).toBe("responseByteSize");
-    expect(event.data.topFeatureValue).toBe(OUTLIER_BYTES);
-    expect(event.data.detector).toBe("range_guard");
+    expect(event.type).toBe("incident.opened");
+    expect(event.data).toMatchObject({
+      signal: "payload",
+      routePrefix: "/svc",
+      requestIds: [requestId],
+      statistic: "responseByteSize",
+      observed: OUTLIER_BYTES,
+      baseline: 3000,
+      detector: "range_guard",
+    });
 
-    // Persisted with attribution, and visible to the tenant.
+    // The incident leads back to the request, once the batcher has written it.
+    const affected = await waitFor("the affected request", async () => {
+      const res = await api.request("GET", `/incidents/${event.data.incidentId}/requests`);
+      const { requests } = (await res.json()) as { requests: { requestId: string }[] };
+      return requests.length > 0 && requests;
+    });
+    expect(affected.map((r) => r.requestId)).toEqual([requestId]);
+
+    // The request itself is persisted with attribution, and visible to the tenant.
     const list = await api.request("GET", "/anomalies");
     const { anomalies } = (await list.json()) as {
       anomalies: { requestId: string; status: string; attribution: Record<string, number> }[];
@@ -171,7 +187,7 @@ describe("gateway to Kafka to consumer to alert to webhook", () => {
 
     // Development logs are pretty-printed: a record's fields are its indented lines.
     const gatewayRecords = gateway.output().split(/\r?\n(?=\S)/);
-    for (const message of ["Anomaly recorded", "Webhook delivered"]) {
+    for (const message of ["Incident opened", "Webhook delivered"]) {
       const record = gatewayRecords.find((r) => r.includes(message));
       expect(record, message).toContain(traceId);
       expect(record, message).toContain(requestId as string);
@@ -189,11 +205,15 @@ describe("gateway to Kafka to consumer to alert to webhook", () => {
     expect(overview.summary.totalAnomalies).toBe(1);
 
     // Checked last, after the long wait above: any redelivery would have arrived by now.
-    expect(webhooks.filter((w) => w.headers["x-fluxgate-event"] === "anomaly.detected")).toHaveLength(1);
+    expect(webhooks.map((w) => w.headers["x-fluxgate-event"])).toEqual(["incident.opened"]);
   });
 
   it("the consumer reports what it processed", async () => {
-    const res = await fetch("http://127.0.0.1:18091/health");
+    const metrics = await (await fetch(`${HEALTH_URL}/metrics`)).text();
+    expect(metrics).toContain('fluxgate_consumer_alerts_total{outcome="sent"} 1\n');
+    expect(metrics).toContain('fluxgate_consumer_lag{partition="0"} 0\n');
+
+    const res = await fetch(`${HEALTH_URL}/health`);
     const health = (await res.json()) as { processed: number; anomalies: number; dlq: number; status: string };
     expect(health.status).toBe("ok");
     expect(health.processed).toBeGreaterThanOrEqual(6);

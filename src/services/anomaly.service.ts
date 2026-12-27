@@ -5,7 +5,7 @@ import { AppError } from "../lib/AppError.js";
 import { createChildLogger } from "../lib/logger.js";
 import { anomaliesRecorded } from "../monitoring/metrics.js";
 import { recordAudit, type Actor } from "./audit.service.js";
-import { createDeliveries, enqueueDeliveries } from "./webhook.service.js";
+import { announce, applyReport, attachEvidence, type IncidentKey } from "./incident.service.js";
 
 const log = createChildLogger("anomaly-service");
 
@@ -24,15 +24,40 @@ export interface AlertInput {
   features: Record<string, number>;
   message: string;
   detectedAt: string;
+  signal?: string;
+  routePrefix?: string;
+  occurredAt?: string;
+  occurrences?: number;
+  baseline?: number;
+  threshold?: number;
+  window?: {
+    state: "firing" | "resolved";
+    startedAt: string;
+    windowEnd: string;
+    endedAt: string;
+    observed: number;
+    peak: number;
+    statistic: string;
+    requestIds: string[];
+    resolution?: string;
+  };
 }
 
+/** `signal` came with incidents. For an older consumer it follows from the feature. */
+const incidentKey = (alert: AlertInput): IncidentKey => ({
+  tenantId: alert.tenantId,
+  routePrefix: alert.routePrefix ?? "",
+  signal: alert.signal ?? (alert.topFeature === "latencyMs" ? "latency" : "payload"),
+});
+
 /**
- * Stores the anomaly and its webhook deliveries in one transaction (an outbox), so
- * a crash cannot leave an anomaly whose webhook is never sent. The unique
- * (tenant, requestId) makes this idempotent: Kafka is at-least-once, and a
- * redelivered message must not alert twice.
+ * Stores what ai-service found, and groups it into incidents. Everything is in one
+ * transaction with the webhook deliveries (an outbox), so a crash cannot leave an
+ * incident whose webhook is never sent. Kafka is at-least-once, so the same alert can
+ * arrive again: the unique (tenant, requestId) recognises a request, and applyReport a
+ * window.
  */
-export async function recordAnomaly(alert: AlertInput) {
+export async function recordAlert(alert: AlertInput) {
   const [tenant] = await db
     .select({ id: tenants.id })
     .from(tenants)
@@ -41,7 +66,23 @@ export async function recordAnomaly(alert: AlertInput) {
   // A 404 is a permanent failure to ai-service, which sends the message to its DLQ.
   if (!tenant) throw AppError.notFound("Tenant not found", "TENANT_NOT_FOUND");
 
-  const result = await db.transaction(async (tx) => {
+  const key = incidentKey(alert);
+  if (alert.window) {
+    const { startedAt, windowEnd, endedAt, ...rest } = alert.window;
+    const report = {
+      ...rest,
+      startedAt: new Date(startedAt),
+      windowEnd: new Date(windowEnd),
+      endedAt: new Date(endedAt),
+      baseline: alert.baseline ?? 0,
+      threshold: alert.threshold ?? 0,
+    };
+    const change = await db.transaction((tx) => applyReport(tx, key, alert.message, report));
+    if (change) await announce(change);
+    return { created: change?.event !== undefined, deliveries: change?.deliveries.length ?? 0 };
+  }
+
+  const change = await db.transaction(async (tx) => {
     const [anomaly] = await tx
       .insert(anomalies)
       .values({
@@ -61,24 +102,33 @@ export async function recordAnomaly(alert: AlertInput) {
       .returning();
     if (!anomaly) return null;
 
-    const deliveries = await createDeliveries(tx, alert.tenantId, "anomaly.detected", {
-      anomalyId: anomaly.id,
-      ...alert,
+    const attached = await attachEvidence(tx, key, {
+      requestId: alert.requestId,
+      occurredAt: new Date(alert.occurredAt ?? alert.detectedAt),
+      detector: alert.detector,
+      summary: alert.message,
+      statistic: alert.topFeature,
+      value: alert.topFeatureValue,
+      baseline: alert.baseline,
+      threshold: alert.threshold,
+      occurrences: alert.occurrences ?? 1,
     });
-    return { anomaly, deliveries };
+    await tx
+      .update(anomalies)
+      .set({ incidentId: attached.incident.id })
+      .where(and(eq(anomalies.id, anomaly.id), eq(anomalies.tenantId, alert.tenantId)));
+    return attached;
   });
 
-  if (!result) {
+  if (!change) {
     log.debug({ requestId: alert.requestId }, "Duplicate alert ignored");
     return { created: false, deliveries: 0 };
   }
-  anomaliesRecorded.inc({ detector: alert.detector });
-  await enqueueDeliveries(result.deliveries);
-  log.info(
-    { tenantId: alert.tenantId, anomalyId: result.anomaly.id, topFeature: alert.topFeature },
-    "Anomaly recorded",
-  );
-  return { created: true, deliveries: result.deliveries.length };
+  // The name comes from another service, and a metric label must stay bounded.
+  const { detector } = alert;
+  anomaliesRecorded.inc({ detector: detector === "forest" || detector === "range_guard" ? detector : "other" });
+  await announce(change);
+  return { created: true, deliveries: change.deliveries.length };
 }
 
 export interface AnomalyCursor {

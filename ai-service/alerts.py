@@ -13,8 +13,10 @@ from typing import Callable, Optional
 
 import requests
 
-from scoring import FEATURE_NAMES, ScoreResult, TrafficEvent
+from detection import RequestAlert
+from scoring import FEATURE_NAMES, ScoreResult
 from tracing import TraceContext
+from windows import BUCKET, WindowAlert
 
 logger = logging.getLogger("fluxgate.alerts")
 
@@ -59,36 +61,101 @@ FEATURE_LABELS = {
 }
 
 
-def _message(result: ScoreResult) -> str:
-    top, value = result.top_feature, result.top_feature_value
-    label, unit = FEATURE_LABELS.get(top, (top, ""))
-    amount = f"{value:,.0f} {unit}".rstrip()
-    if result.detector == "range_guard":
-        forest = "also flagged it" if result.forest_flagged else "did not flag it"
-        return (
-            f"{label} {amount} exceeds the range guard limit {f'{result.guard_limit:,.0f} {unit}'.rstrip()} "
-            f"(a multiple of the largest value in the training data); the Isolation Forest {forest}"
-        )
-    return f"Isolation Forest flagged abnormal traffic, driven mainly by {label.lower()} ({amount})"
+def _iso(seconds: float) -> str:
+    moment = datetime.fromtimestamp(seconds, timezone.utc)
+    return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def build_payload(event: TrafficEvent, result: ScoreResult, model_version: str, now: Optional[datetime] = None) -> dict:
-    assert event.features is not None and result.attribution is not None and result.top_feature
-    now = now or datetime.now(timezone.utc)
-    return {
+def _on(route: str) -> str:
+    return route or "an unnamed route"
+
+
+def _request_message(alert: RequestAlert, result: ScoreResult) -> str:
+    label, unit = FEATURE_LABELS[alert.feature]
+    message = (
+        f"{label} {alert.event.features[alert.feature]:,.0f} {unit} on {_on(alert.event.route)}, "
+        f"where the largest in the last hour was {alert.usual:,.0f} {unit}. "
+    )
+    if alert.detector == "forest":
+        return message + "The Isolation Forest finds it abnormal"
+    forest = "also finds it abnormal" if result.forest_flagged else "does not"
+    return message + f"It is over the range guard limit; the Isolation Forest {forest}"
+
+
+def request_payload(alert: RequestAlert, result: ScoreResult, model_version: str, now: Optional[float] = None) -> dict:
+    event = alert.event
+    attribution = result.attribution or {}
+    payload = {
         "tenantId": event.tenant_id,
         "alertType": "anomaly_detected",
         "requestId": event.request_id,
         "score": result.score,
         "modelVersion": model_version,
-        "topFeature": result.top_feature,
-        "topFeatureValue": result.top_feature_value,
-        "attribution": {n: result.attribution[n] for n in FEATURE_NAMES},
+        "topFeature": alert.feature,
+        "topFeatureValue": event.features[alert.feature],
+        "attribution": {n: attribution[n] for n in FEATURE_NAMES if n in attribution},
         "features": {n: event.features[n] for n in FEATURE_NAMES},
-        "detector": result.detector,
-        "message": _message(result),
-        "detectedAt": now.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "detector": alert.detector,
+        "message": _request_message(alert, result),
+        "detectedAt": _iso(time.time() if now is None else now),
+        "signal": alert.signal,
+        "occurredAt": _iso(event.at),
+        "occurrences": alert.occurrences,
+        "baseline": alert.usual,
+        "threshold": alert.threshold,
     }
+    if event.route:
+        payload["routePrefix"] = event.route
+    return payload
+
+
+def _window_message(alert: WindowAlert) -> str:
+    route, observed, usual = _on(alert.route), alert.observed, alert.baseline
+    if alert.signal == "volume":
+        return f"{observed:,.0f} requests a minute to {route}, where {usual:,.0f} is usual"
+    if alert.signal == "latency":
+        name = "Median latency" if alert.statistic == "p50" else "90th percentile latency"
+        return f"{name} of {route} is {observed:,.0f} ms, where {usual:,.0f} ms is usual"
+    what = "failed with a server error" if alert.signal == "error_rate" else "were refused (401 or 403)"
+    return f"{observed:.1%} of requests to {route} {what}, where {usual:.1%} is usual"
+
+
+def window_payload(alert: WindowAlert, model_version: str, now: Optional[float] = None) -> dict:
+    """The fields of a request alert are filled in as well, because a gateway from before incidents
+    requires them. It stores one anomaly per requestId, so all reports of an episode share one."""
+    episode = f"{alert.signal}:{int(alert.started_at // BUCKET)}:{alert.route}"[:128]
+    payload = {
+        "tenantId": alert.tenant_id,
+        "alertType": "anomaly_detected",
+        "requestId": episode,
+        "score": 0.0,
+        "modelVersion": model_version,
+        "topFeature": alert.signal,
+        "topFeatureValue": alert.observed,
+        "attribution": {},
+        "features": {},
+        "detector": "range_guard",  # the closest name that an old gateway accepts
+        "message": _window_message(alert),
+        "detectedAt": _iso(time.time() if now is None else now),
+        "signal": alert.signal,
+        "baseline": alert.baseline,
+        "threshold": alert.threshold,
+        "window": {
+            "state": alert.state,
+            "startedAt": _iso(alert.started_at),
+            "windowEnd": _iso(alert.window_end),
+            "endedAt": _iso(alert.ended_at),
+            "observed": alert.observed,
+            "peak": alert.peak,
+            "statistic": alert.statistic,
+            "requestIds": alert.request_ids,
+        },
+    }
+    if alert.resolution:
+        payload["window"]["resolution"] = alert.resolution
+    if alert.route:
+        payload["routePrefix"] = alert.route
+    return payload
 
 
 def serialize(payload: dict) -> bytes:

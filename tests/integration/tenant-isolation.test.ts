@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import app from "../../src/app.js";
 import { db } from "../../src/db/index.js";
-import { webhookDeliveries } from "../../src/db/schema.js";
+import { anomalies, incidents, requestLogs, webhookDeliveries } from "../../src/db/schema.js";
 import {
   createApiKey,
   createTenant,
@@ -220,7 +220,7 @@ describe("tenant isolation", () => {
         .values({
           tenantId: tenantA.tenantId,
           endpointId,
-          eventType: "anomaly.detected",
+          eventType: "incident.opened",
           payload: {},
           status: "dead",
         })
@@ -246,7 +246,73 @@ describe("tenant isolation", () => {
     });
   });
 
+  describe("incidents", () => {
+    const createIncident = async (tenantId: string) => {
+      const [row] = await db
+        .insert(incidents)
+        .values({
+          tenantId,
+          routePrefix: "/orders",
+          signal: "volume",
+          detector: "range_guard",
+          summary: "test",
+          statistic: "requests_per_minute",
+          threshold: 1,
+          observed: 1,
+          peak: 1,
+          requestIds: [],
+          startedAt: new Date(Date.now() - 60_000),
+          lastSeenAt: new Date(),
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        .returning();
+      return row.id;
+    };
+
+    it("does not list or count another tenant's incidents", async () => {
+      await createIncident(tenantA.tenantId);
+      const res = await tenantB.request("GET", "/incidents");
+      expect(await res.json()).toEqual({ incidents: [], activeCount: 0, nextCursor: null });
+    });
+
+    it("returns 404 for another tenant's incident, and leaves it unchanged", async () => {
+      const id = await createIncident(tenantA.tenantId);
+      expect((await tenantB.request("GET", `/incidents/${id}`)).status).toBe(404);
+      expect((await tenantB.request("GET", `/incidents/${id}/requests`)).status).toBe(404);
+      for (const status of ["acknowledged", "resolved"]) {
+        expect((await tenantB.request("PATCH", `/incidents/${id}`, { status })).status).toBe(404);
+      }
+      const [row] = await db.select().from(incidents).where(eq(incidents.id, id));
+      expect(row.status).toBe("open");
+    });
+
+    it("never shows another tenant's requests as affected, even on the same route", async () => {
+      await db.insert(requestLogs).values({
+        requestId: crypto.randomUUID(),
+        tenantId: tenantA.tenantId,
+        apiKeyId: crypto.randomUUID(),
+        method: "GET",
+        routePrefix: "/orders",
+        statusCode: 200,
+        latencyMs: 1,
+        requestBytes: 0,
+        responseBytes: 0,
+        rateLimited: false,
+        upstreamCalled: true,
+        createdAt: new Date(Date.now() - 30_000),
+      });
+      const requestsOf = async (session: Session) => {
+        const id = await createIncident(session.tenantId);
+        const res = await session.request("GET", `/incidents/${id}/requests`);
+        return ((await res.json()) as { requests: unknown[] }).requests;
+      };
+      expect(await requestsOf(tenantA)).toHaveLength(1);
+      expect(await requestsOf(tenantB)).toEqual([]);
+    });
+  });
+
   it("returns 404 rather than 500 for a malformed id", async () => {
+    expect((await tenantA.request("GET", "/incidents/not-a-uuid")).status).toBe(404);
     expect((await tenantA.request("DELETE", "/keys/not-a-uuid")).status).toBe(404);
     expect((await tenantA.request("DELETE", "/admin/routes/not-a-uuid")).status).toBe(404);
   });

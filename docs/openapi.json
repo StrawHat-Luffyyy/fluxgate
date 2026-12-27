@@ -40,6 +40,9 @@
       "name": "Anomalies"
     },
     {
+      "name": "Incidents"
+    },
+    {
       "name": "Audit"
     },
     {
@@ -2646,6 +2649,393 @@
         }
       }
     },
+    "/incidents": {
+      "get": {
+        "tags": [
+          "Incidents"
+        ],
+        "operationId": "listIncidents",
+        "summary": "List incidents",
+        "description": "Minimum role: viewer (admin also allowed). Keyset pagination, newest first (startedAt desc, id desc).",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "active",
+                "open",
+                "acknowledged",
+                "resolved"
+              ]
+            },
+            "description": "active is open or acknowledged."
+          },
+          {
+            "name": "signal",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "routePrefix",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Pass back nextCursor. Format `<ISO timestamp>_<uuid>`; anything else gives 400 VALIDATION_ERROR."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "incidents",
+                    "activeCount",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "incidents": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Incident"
+                      }
+                    },
+                    "activeCount": {
+                      "type": "integer",
+                      "description": "Open and acknowledged incidents of the tenant, whatever the filters"
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Non-null whenever the page is full (length equals limit), so the last page may be followed by one empty page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/incidents/{id}": {
+      "get": {
+        "tags": [
+          "Incidents"
+        ],
+        "operationId": "getIncident",
+        "summary": "One incident, with its evidence",
+        "description": "Minimum role: viewer (admin also allowed).",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Incident id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Incident",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "incident"
+                  ],
+                  "properties": {
+                    "incident": {
+                      "$ref": "#/components/schemas/IncidentDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Incidents"
+        ],
+        "operationId": "updateIncident",
+        "summary": "Acknowledge or resolve an incident",
+        "description": "Minimum role: admin. Resolving is final and sends incident.resolved. The rest of a resolved episode opens no new incident; the next episode does.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Incident id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "acknowledged",
+                      "resolved"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "incident"
+                  ],
+                  "properties": {
+                    "incident": {
+                      "$ref": "#/components/schemas/Incident"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "description": "INCIDENT_NOT_OPEN: already acknowledged, or already resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/incidents/{id}/requests": {
+      "get": {
+        "tags": [
+          "Incidents"
+        ],
+        "operationId": "listIncidentRequests",
+        "summary": "Logged requests affected by an incident",
+        "description": "Minimum role: viewer (admin also allowed). Newest first. Applies affectedRequests of the incident to the request log, which is kept for a shorter time than incidents.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Incident id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Pass back nextCursor. Format `<ISO timestamp>_<uuid>`; anything else gives 400 VALIDATION_ERROR."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requests",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AffectedRequest"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Non-null whenever the page is full (length equals limit), so the last page may be followed by one empty page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query or cursor (VALIDATION_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
     "/audit": {
       "get": {
         "tags": [
@@ -2742,8 +3132,8 @@
           "Internal"
         ],
         "operationId": "internalAlert",
-        "summary": "Record an anomaly alert (ai-service only)",
-        "description": "Authenticated by `X-FluxGate-Signature: t=<unix seconds>,v1=<hex>` where v1 = HMAC-SHA256(INTERNAL_ALERT_SECRET, `${t}.${rawBody}`) as lowercase hex, with t within 300 s of server time. Idempotent per (tenantId, requestId): a duplicate returns 202 with created=false. 404 TENANT_NOT_FOUND is permanent (ai-service sends it to its DLQ). The anomaly and its webhook deliveries are stored in one transaction.",
+        "summary": "Report a flagged request or a window (ai-service only)",
+        "description": "Authenticated by `X-FluxGate-Signature: t=<unix seconds>,v1=<hex>` where v1 = HMAC-SHA256(INTERNAL_ALERT_SECRET, `${t}.${rawBody}`) as lowercase hex, with t within 300 s of server time. Without window, the request is stored as an anomaly and grouped into an incident, idempotently per (tenantId, requestId). With window, it opens, updates or resolves the incident of that tenant, route and signal, and a repeated report changes nothing. A duplicate returns 202 with created=false. 404 TENANT_NOT_FOUND is permanent (ai-service sends it to its DLQ). Everything is stored in one transaction with the webhook deliveries.",
         "security": [
           {
             "internalSignature": []
@@ -4043,10 +4433,10 @@
     }
   },
   "webhooks": {
-    "anomaly.detected": {
+    "incident.opened": {
       "post": {
-        "operationId": "webhookAnomalyDetected",
-        "summary": "An anomaly was recorded",
+        "operationId": "webhookIncidentOpened",
+        "summary": "An incident opened",
         "description": "Sent as application/json to the endpoint URL. The signature is computed per attempt, so t changes between retries while the delivery id stays the same. Failed attempts are retried with exponential backoff (WEBHOOK_MAX_ATTEMPTS, WEBHOOK_BACKOFF_MS, jittered); after the last attempt, or immediately for a disabled endpoint or a private-address target, the delivery is marked dead and can be retried via POST /webhooks/deliveries/{id}/retry. Redirects are not followed; the timeout is WEBHOOK_TIMEOUT_MS.",
         "parameters": [
           {
@@ -4098,10 +4488,84 @@
                     "type": "object",
                     "properties": {
                       "type": {
-                        "const": "anomaly.detected"
+                        "const": "incident.opened"
                       },
                       "data": {
-                        "$ref": "#/components/schemas/AnomalyWebhookData"
+                        "$ref": "#/components/schemas/IncidentWebhookData"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Acknowledge. Any other status, or a timeout, counts as a failed attempt."
+          }
+        }
+      }
+    },
+    "incident.resolved": {
+      "post": {
+        "operationId": "webhookIncidentResolved",
+        "summary": "An incident ended, by itself or because a person resolved it",
+        "description": "Sent as application/json to the endpoint URL. The signature is computed per attempt, so t changes between retries while the delivery id stays the same. Failed attempts are retried with exponential backoff (WEBHOOK_MAX_ATTEMPTS, WEBHOOK_BACKOFF_MS, jittered); after the last attempt, or immediately for a disabled endpoint or a private-address target, the delivery is marked dead and can be retried via POST /webhooks/deliveries/{id}/retry. Redirects are not followed; the timeout is WEBHOOK_TIMEOUT_MS.",
+        "parameters": [
+          {
+            "name": "X-FluxGate-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^t=\\d+(,v1=[0-9a-f]{64}){1,2}$"
+            },
+            "description": "`t=<unix seconds>,v1=<hex>`; v1 = HMAC-SHA256(secret, `${t}.${rawBody}`), where secret is the endpoint's whsec_ string and rawBody is the exact request bytes. For 24 hours after the secret is rotated there are two v1 values, so accept the request if any of them matches. Compare in constant time, and reject if |now - t| > 300 s."
+          },
+          {
+            "name": "X-FluxGate-Delivery",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-FluxGate-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "User-Agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "const": "FluxGate-Webhooks/1.0"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookEnvelope"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "incident.resolved"
+                      },
+                      "data": {
+                        "$ref": "#/components/schemas/IncidentWebhookData"
                       }
                     }
                   }
@@ -4899,7 +5363,7 @@
           "eventType": {
             "type": "string",
             "examples": [
-              "anomaly.detected",
+              "incident.opened",
               "webhook.test"
             ]
           },
@@ -4950,6 +5414,7 @@
         "required": [
           "id",
           "tenantId",
+          "incidentId",
           "requestId",
           "status",
           "detector",
@@ -5016,6 +5481,290 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "incidentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The incident this request is evidence of. Null for anomalies from before incidents."
+          }
+        }
+      },
+      "IncidentStatus": {
+        "enum": [
+          "open",
+          "acknowledged",
+          "resolved"
+        ]
+      },
+      "Incident": {
+        "type": "object",
+        "required": [
+          "id",
+          "signal",
+          "routePrefix",
+          "status",
+          "detector",
+          "summary",
+          "statistic",
+          "baseline",
+          "threshold",
+          "observed",
+          "peak",
+          "eventCount",
+          "startedAt",
+          "lastSeenAt",
+          "endedAt",
+          "resolution",
+          "acknowledgedAt",
+          "acknowledgedBy",
+          "resolvedAt",
+          "resolvedBy",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "signal": {
+            "type": "string",
+            "description": "error_rate, auth_failures, latency, volume or payload. More may be added."
+          },
+          "routePrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when the alert did not name a route"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IncidentStatus"
+          },
+          "detector": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "statistic": {
+            "type": "string",
+            "description": "What the four numbers below measure: share (0 to 1), p50 or p90 (ms), requests_per_minute, or the name of a request feature"
+          },
+          "baseline": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "What is usual for this route"
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The value that opens an incident"
+          },
+          "observed": {
+            "type": "number",
+            "description": "The latest value"
+          },
+          "peak": {
+            "type": "number"
+          },
+          "eventCount": {
+            "type": "integer",
+            "description": "Flagged requests. 0 for a window detector, which judges minutes"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "recovered, no_traffic, new_baseline (it became the normal level), quiet (nothing more was reported) or manual"
+          },
+          "acknowledgedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Email"
+          },
+          "resolvedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolvedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Email, when a person resolved it"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "IncidentDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Incident"
+          },
+          {
+            "type": "object",
+            "required": [
+              "requestIds",
+              "affectedRequests"
+            ],
+            "properties": {
+              "requestIds": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Examples"
+              },
+              "affectedRequests": {
+                "type": "object",
+                "required": [
+                  "routePrefix",
+                  "from",
+                  "to",
+                  "statusCodes",
+                  "minStatusCode",
+                  "minLatencyMs",
+                  "minBytes"
+                ],
+                "properties": {
+                  "routePrefix": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "to": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "statusCodes": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "minStatusCode": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "minLatencyMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "minBytes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Of the request or the response, whichever is larger"
+                  }
+                },
+                "description": "A filter for the request log. Null means that it does not apply"
+              }
+            }
+          }
+        ]
+      },
+      "AffectedRequest": {
+        "type": "object",
+        "required": [
+          "requestId",
+          "apiKeyId",
+          "method",
+          "routePrefix",
+          "statusCode",
+          "latencyMs",
+          "requestBytes",
+          "responseBytes",
+          "rateLimited",
+          "createdAt"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "apiKeyId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "method": {
+            "type": "string"
+          },
+          "routePrefix": {
+            "type": "string"
+          },
+          "statusCode": {
+            "type": "integer"
+          },
+          "latencyMs": {
+            "type": "integer"
+          },
+          "requestBytes": {
+            "type": "integer"
+          },
+          "responseBytes": {
+            "type": "integer"
+          },
+          "rateLimited": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -5051,10 +5800,10 @@
             "maxLength": 128
           },
           "detector": {
-            "enum": [
-              "forest",
-              "range_guard"
-            ]
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "forest or range_guard"
           },
           "score": {
             "type": "number"
@@ -5092,6 +5841,215 @@
             "type": "string",
             "format": "date-time",
             "description": "ISO 8601; a UTC offset is allowed"
+          },
+          "signal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "routePrefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the request was answered"
+          },
+          "occurrences": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000,
+            "description": "Requests this alert stands for"
+          },
+          "baseline": {
+            "type": "number"
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "window": {
+            "type": "object",
+            "required": [
+              "state",
+              "startedAt",
+              "windowEnd",
+              "endedAt",
+              "observed",
+              "peak",
+              "statistic",
+              "requestIds"
+            ],
+            "properties": {
+              "state": {
+                "enum": [
+                  "firing",
+                  "resolved"
+                ]
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "windowEnd": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "endedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "observed": {
+                "type": "number"
+              },
+              "peak": {
+                "type": "number"
+              },
+              "statistic": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "requestIds": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "resolution": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "description": "Set when a window detector is reporting, and not a single request"
+          }
+        },
+        "description": "signal and everything after it are optional, for an ai-service that does not know incidents."
+      },
+      "IncidentWebhookData": {
+        "type": "object",
+        "required": [
+          "incidentId",
+          "signal",
+          "routePrefix",
+          "status",
+          "detector",
+          "summary",
+          "statistic",
+          "baseline",
+          "threshold",
+          "observed",
+          "peak",
+          "eventCount",
+          "startedAt",
+          "lastSeenAt",
+          "endedAt",
+          "resolution",
+          "acknowledgedAt",
+          "resolvedAt",
+          "requestIds"
+        ],
+        "properties": {
+          "incidentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "signal": {
+            "type": "string",
+            "description": "error_rate, auth_failures, latency, volume or payload. More may be added."
+          },
+          "routePrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when the alert did not name a route"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IncidentStatus"
+          },
+          "detector": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "statistic": {
+            "type": "string",
+            "description": "What the four numbers below measure: share (0 to 1), p50 or p90 (ms), requests_per_minute, or the name of a request feature"
+          },
+          "baseline": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "What is usual for this route"
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The value that opens an incident"
+          },
+          "observed": {
+            "type": "number",
+            "description": "The latest value"
+          },
+          "peak": {
+            "type": "number"
+          },
+          "eventCount": {
+            "type": "integer",
+            "description": "Flagged requests. 0 for a window detector, which judges minutes"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "recovered, no_traffic, new_baseline (it became the normal level), quiet (nothing more was reported) or manual"
+          },
+          "acknowledgedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolvedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "requestIds": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -5494,26 +6452,6 @@
             "format": "date-time"
           }
         }
-      },
-      "AnomalyWebhookData": {
-        "description": "The alert as received plus the stored anomaly id. alertType is delivered here although it is not stored on the anomaly.",
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/AlertRequest"
-          },
-          {
-            "type": "object",
-            "required": [
-              "anomalyId"
-            ],
-            "properties": {
-              "anomalyId": {
-                "type": "string",
-                "format": "uuid"
-              }
-            }
-          }
-        ]
       }
     }
   }

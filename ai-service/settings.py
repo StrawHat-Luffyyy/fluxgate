@@ -27,6 +27,7 @@ class Settings:
     health_port: int
     log_level: str
     range_guard_multiplier: float = 10.0
+    replay_minutes: int = 180
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -54,6 +55,13 @@ class Settings:
         if multiplier < 0:
             raise SettingsError("RANGE_GUARD_MULTIPLIER must be >= 0 (0 disables)")
 
+        try:
+            replay_minutes = int(get("REPLAY_MINUTES", "180"))
+        except ValueError as exc:
+            raise SettingsError("REPLAY_MINUTES must be an integer") from exc
+        if replay_minutes < 0:
+            raise SettingsError("REPLAY_MINUTES must be >= 0 (0 starts without a baseline)")
+
         return cls(
             kafka_brokers=get("KAFKA_BROKERS", "localhost:19092"),
             kafka_topic=get("KAFKA_TOPIC", "gateway.traffic.logs"),
@@ -66,4 +74,5 @@ class Settings:
             health_port=health_port,
             log_level=get("LOG_LEVEL", "INFO").upper(),
             range_guard_multiplier=multiplier,
+            replay_minutes=replay_minutes,
         )

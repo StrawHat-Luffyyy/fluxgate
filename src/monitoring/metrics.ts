@@ -156,6 +156,13 @@ export const anomaliesRecorded = new Counter({
   registers: [register],
 });
 
+export const incidentTransitions = new Counter({
+  name: "fluxgate_incidents_total",
+  help: "Incidents opened and resolved, by signal",
+  labelNames: ["signal", "transition"],
+  registers: [register],
+});
+
 export const metricsMiddleware = createMiddleware<{ Variables: { upstreamSeconds?: number } }>(async (c, next) => {
   const endTimer = requestLatencyHistogram.startTimer();
 

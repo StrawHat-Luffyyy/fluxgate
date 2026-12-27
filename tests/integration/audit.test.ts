@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import app from "../../src/app.js";
 import { db } from "../../src/db/index.js";
-import { anomalies, auditEvents, webhookDeliveries } from "../../src/db/schema.js";
+import { anomalies, auditEvents, incidents, webhookDeliveries } from "../../src/db/schema.js";
 import { createTenant, createViewer, invite, PASSWORD, resetState, signIn, type Session } from "./helpers.js";
 
 const NEW_PASSWORD = "a-different-password";
@@ -49,6 +49,27 @@ const createAnomaly = async () => {
       features: {},
       message: "test",
       detectedAt: new Date(),
+    })
+    .returning();
+  return row.id;
+};
+
+const createIncident = async () => {
+  const [row] = await db
+    .insert(incidents)
+    .values({
+      tenantId: admin.tenantId,
+      routePrefix: "/a",
+      signal: "latency",
+      detector: "range_guard",
+      summary: "test",
+      statistic: "p50",
+      observed: 1,
+      peak: 1,
+      requestIds: [],
+      startedAt: new Date(),
+      lastSeenAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
     })
     .returning();
   return row.id;
@@ -130,6 +151,10 @@ const MUTATIONS: Record<string, { action: string; step: () => Promise<Step> }> =
   "PATCH /anomalies/:id": {
     action: "anomaly.status_changed",
     step: async () => [`/anomalies/${await createAnomaly()}`, { status: "resolved" }],
+  },
+  "PATCH /incidents/:id": {
+    action: "incident.status_changed",
+    step: async () => [`/incidents/${await createIncident()}`, { status: "acknowledged" }],
   },
 };
 

@@ -1,6 +1,6 @@
 # ADR 0003: Isolation Forest plus a range guard, trained on synthetic data
 
-Status: accepted
+Status: superseded by [ADR 0005](0005-incidents-from-window-detectors.md). The forest and the range guard remain, as supporting signals.
 
 ## Context
 
