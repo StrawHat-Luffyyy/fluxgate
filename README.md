@@ -217,3 +217,7 @@ Integration and e2e tests refuse any database that is not local and named `*_tes
 GitHub Actions runs all of these except the benchmarks on every pull request, plus the full Docker demo. The graceful shutdown test skips on Windows, so CI on Linux is where it runs.
 
 **Not yet verified:** several gateway instances under load, and the migrations against a hosted database. [`docs/IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md) lists what is planned and what has not been checked.
+
+## License
+
+[MIT](LICENSE)
