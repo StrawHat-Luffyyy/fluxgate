@@ -328,8 +328,11 @@ test.describe("on a phone", () => {
   test.use({ expectedHttpErrors: [401, 404] });
 
   test("nothing overflows and every control is at least 44 px", async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 740 });
-    for (const where of ["/", "/login", "/signup", "/no-such-page"]) {
+    // The narrow one leaves room for text that is a little wider, as it is on Linux.
+    for (const [width, where] of [360, 320].flatMap((width) =>
+      ["/", "/login", "/signup", "/no-such-page"].map((where) => [width, where] as const),
+    )) {
+      await page.setViewportSize({ width, height: 740 });
       await page.goto(where);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       if (where === "/") await page.getByText("The example as a table").click();
@@ -346,7 +349,7 @@ test.describe("on a phone", () => {
         }
         return found;
       });
-      expect(problems, where).toEqual([]);
+      expect(problems, `${where} at ${width} px`).toEqual([]);
     }
   });
 });

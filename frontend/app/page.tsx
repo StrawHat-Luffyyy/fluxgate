@@ -67,7 +67,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 }
 
 function ExampleTable() {
-  const cell = "py-1.5 pr-6 text-right";
+  const cell = "py-1.5 pr-3 sm:pr-6 text-right";
   return (
     <details className="mt-2">
       <summary className="inline-flex min-h-6 items-center text-sm text-fg-2 underline decoration-line-strong decoration-1 hover:decoration-fg touch:min-h-11">
@@ -77,7 +77,7 @@ function ExampleTable() {
         <caption className="sr-only">Example figures for one made-up hour, every five minutes</caption>
         <thead className="text-xs text-fg-3">
           <tr>
-            <th scope="col" className="py-1.5 pr-6 text-left font-medium">Time</th>
+            <th scope="col" className="py-1.5 pr-3 sm:pr-6 text-left font-medium">Time</th>
             {["Passed", "Limited", "Failed", "Incidents"].map((name) => (
               <th key={name} scope="col" className={`${cell} font-medium`}>{name}</th>
             ))}
@@ -86,7 +86,7 @@ function ExampleTable() {
         <tbody>
           {EXAMPLE_HOUR.map(({ time, passed, limited, failed }) => (
             <tr key={time}>
-              <th scope="row" className="py-1.5 pr-6 text-left font-normal">{exampleTime(time)}</th>
+              <th scope="row" className="py-1.5 pr-3 sm:pr-6 text-left font-normal">{exampleTime(time)}</th>
               <td className={cell}>{passed}</td>
               <td className={cell}>{limited}</td>
               <td className={cell}>{failed}</td>
