@@ -60,7 +60,7 @@ flowchart LR
 
 1. **Auth** hashes the bearer key and looks it up, using an answer from Postgres for 4 seconds before asking again. While Postgres is down, one from the last 60 seconds still counts. With neither it answers 503: it fails closed. Unknown keys are cached too, and an address that keeps trying them gets a 429, so guessing does not reach the database.
 2. **Telemetry** wraps everything after auth, so 429s and upstream failures are recorded too. It emits after the response body finishes, and never awaits I/O.
-3. **Rate limit** runs a Lua script in Redis with one bucket per tenant, using Redis time so gateway clocks do not matter. The tenant's algorithm and limits come from Postgres, cached in process and in Redis. A Redis error lets the request through, with `X-RateLimit-Fallback: fail-open`.
+3. **Rate limit** runs a Lua script in Redis with one bucket per tenant, and one for each key that has a limit of its own, using Redis time so gateway clocks do not matter. The tenant's algorithm and limits come from Postgres, cached in process and in Redis. A Redis error lets the request through, with `X-RateLimit-Fallback: fail-open`.
 4. **Proxy** resolves the first path segment to the tenant's route. The target goes through a guard that checks addresses at connection time, so DNS rebinding does not get past it, and never follows redirects. The API key and session cookie are not forwarded.
 
 Afterwards, the consumer reads the request from Kafka and compares its route with that route's own last hour. If something is wrong, it POSTs an HMAC-signed alert. The gateway opens an incident, or adds to the open one, and stores it with its webhook deliveries in one transaction.
@@ -70,8 +70,8 @@ One request ID and trace ID follow this whole path through the logs of every pro
 ## Features
 
 - **Tenancy:** signup creates a tenant. Admins invite others by single-use link, and each person sets their own password. Admins and viewers have enforced roles. Tests in `tests/integration/tenant-isolation.test.ts` prove that cross-tenant access fails.
-- **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once. Through the API, a rotated key can keep working for a grace period, a key can have a rate limit of its own, and each shows when it was last used.
-- **Rate limiting:** token bucket, leaky bucket or sliding window, chosen per tenant.
+- **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once. A rotated key stops at once or after a grace period, a key can have a rate limit of its own, and each shows when it was last used.
+- **Rate limiting:** token bucket, leaky bucket or sliding window, chosen per tenant, and per key if it needs a stricter one.
 - **Analytics:** traffic, p50/p95/p99 latency, error rate, rate-limit hits, top routes and top consumers, from real request logs.
 - **Incident detection:** error rate, failed logins, latency and volume per route, plus single outliers. Alerts are grouped into incidents that resolve by themselves. The dashboard shows flagged requests; its incident screens are not built yet, so use `GET /incidents`.
 - **Webhooks:** per-tenant endpoints with HMAC signatures, encrypted secrets that rotate without downtime, retries, a dead state, manual retry and a delivery log.
@@ -177,7 +177,7 @@ The dashboard reads `PUBLIC_API_URL` when it starts, and falls back to the `NEXT
 
 ### Rotating secrets
 
-**An API key,** without downtime: `POST /keys/{id}/rotate` with `{"gracePeriodMinutes": 60}`. Both keys work until then.
+**An API key,** without downtime: rotate it on the API keys page with a grace period, or `POST /keys/{id}/rotate` with `{"gracePeriodMinutes": 60}`. Both keys work until then.
 
 **The encryption key.** Nothing stops working at any step.
 

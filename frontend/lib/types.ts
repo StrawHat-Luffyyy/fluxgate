@@ -152,6 +152,12 @@ export interface ApiKey {
   createdAt: string;
   expiresAt: string | null;
   revokedAt: string | null;
+  /** Up to a minute behind, and null if no use was recorded. See keyUsage.service.ts. */
+  lastUsedAt: string | null;
+  /** On top of the workspace's limit. */
+  rateLimit: RateLimitConfig | null;
+  /** The key that this one was rotated to. Both work until expiresAt, unless this one was revoked. */
+  replacedBy: string | null;
 }
 
 export type RateLimitStrategy = "token_bucket" | "leaky_bucket" | "sliding_window";

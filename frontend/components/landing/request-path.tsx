@@ -16,7 +16,7 @@ const STEPS: { name: string; does: ReactNode; without: ReactNode; proof: { path:
   },
   {
     name: "Apply the rate limit",
-    does: "A token bucket, leaky bucket or sliding window, counted in Redis for the whole workspace. A request over the limit gets a 429.",
+    does: "A token bucket, leaky bucket or sliding window, counted in Redis for the whole workspace, and for a key that has a limit of its own. A request over the limit gets a 429.",
     without: "If Redis is down, requests pass without a limit, and a header on each response says so.",
     proof: { path: "docs/adr/0001-rate-limiter-fails-open.md", label: "Why it lets requests through" },
   },

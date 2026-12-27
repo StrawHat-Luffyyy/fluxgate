@@ -51,6 +51,8 @@ DELIVERY_SECONDS = 60.0
 # A partition silent for this long is checked, and if nothing is waiting, its minutes are closed by
 # the clock. Otherwise an incident could not end when traffic stops.
 IDLE_SECONDS = 10.0
+# Nothing read for this long, and the broker is asked whether it is still there.
+SILENCE_SECONDS = 15.0
 # Bounds the time a restart takes on a busy topic, to about three minutes. The baseline is then shorter.
 MAX_REPLAY_MESSAGES = 5_000_000
 
@@ -108,6 +110,7 @@ class Partition:
         self.dead: list[tuple[Any, str]] = []
         self.last_message: Any = None
         self.retry_at = 0.0
+        self.alert_failing = False  # the gateway has not taken the first alert in the outbox
         self.paused = False
         self.active_at = time.monotonic()  # last message or idle check
 
@@ -219,8 +222,8 @@ class Processor:
                 self.alerts.send(payload, payload["requestId"], item.trace)
             except TransientAlertError as exc:
                 logger.error("alert not delivered, will retry: %s", exc, extra={"requestId": payload["requestId"]})
+                p.alert_failing = True
                 self.health.incr(alert_failures=1)
-                self.health.update(alerts_failing=True)
                 self.metrics.inc("alerts_total", outcome="failed")
                 return self._later(p)
             except Exception as exc:  # rejected for good, or a bug in building it: either way, not again
@@ -234,7 +237,7 @@ class Processor:
             else:
                 self.health.incr(anomalies=1)
                 self.metrics.inc("alerts_total", outcome="sent")
-            self.health.update(alerts_failing=False)
+            p.alert_failing = False
             p.outbox.popleft()
         return True
 
@@ -286,7 +289,7 @@ class Worker:
         self.times_of = times_of
         self.replay_minutes = replay_minutes
         self.partitions: dict[int, Partition] = {}
-        self.last_error_at = float("-inf")
+        self.heard_at = float("-inf")  # when the broker last sent something, or was asked
         self.gone = {"late": 0, "skewed": 0, "limit": 0, "evicted": 0, "suppressed": 0}
 
     # --- Assignment (called by librdkafka from within consume) ---
@@ -355,9 +358,10 @@ class Worker:
                     good += 1
             if good:
                 self.health.message_seen()
-            if good or (not messages and time.monotonic() - self.last_error_at > 30):
-                # A timeout without an error event means the client is not reporting trouble.
                 self.health.update(kafka_connected=True)
+                self.heard_at = time.monotonic()
+            elif time.monotonic() - self.heard_at > SILENCE_SECONDS:
+                self._ask_broker()
 
             for number, p in list(self.partitions.items()):
                 self._advance(number, p)
@@ -368,6 +372,18 @@ class Worker:
                 self.metrics.inc("batch_seconds_sum", time.monotonic() - started)
                 self.metrics.inc("batch_seconds_count")
         return 0
+
+    def _ask_broker(self) -> None:
+        """An unreachable broker and a quiet topic look the same: `consume` returns nothing for both."""
+        from confluent_kafka import KafkaException
+
+        try:
+            self.consumer.list_topics(self.topic, timeout=5)
+            self.health.update(kafka_connected=True)
+        except KafkaException as exc:
+            logger.error("cannot reach Kafka (will keep polling): %s", exc)
+            self.health.update(kafka_connected=False)
+        self.heard_at = time.monotonic()
 
     def _advance(self, number: int, p: Partition) -> None:
         if p.undelivered:
@@ -435,13 +451,14 @@ class Worker:
             return True
         # Retriable (e.g. brokers down): librdkafka reconnects on its own.
         logger.error("Kafka error (will keep polling): %s", error)
-        self.last_error_at = time.monotonic()
+        self.heard_at = time.monotonic()
         self.health.update(kafka_connected=False)
         return False
 
     def _measure(self) -> None:
         from confluent_kafka import KafkaException, TopicPartition
 
+        self.health.update(alerts_failing=any(p.alert_failing for p in self.partitions.values()))
         totals = dict(self.gone)
         routes, firing = 0, {}
         for number, p in self.partitions.items():

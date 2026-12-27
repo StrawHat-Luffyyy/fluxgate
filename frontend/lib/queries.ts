@@ -70,9 +70,10 @@ export const useRoutes = (enabled = true) =>
       api<{ routes: GatewayRoute[] }>("/admin/routes", { signal }).then((r) => r.routes),
   });
 
-export const useKeys = (enabled = true) =>
+export const useKeys = (enabled = true, refetchInterval?: number) =>
   useQuery({
     enabled,
+    refetchInterval,
     queryKey: queryKeys.keys,
     queryFn: ({ signal }) => api<{ keys: ApiKey[] }>("/keys", { signal }).then((r) => r.keys),
   });

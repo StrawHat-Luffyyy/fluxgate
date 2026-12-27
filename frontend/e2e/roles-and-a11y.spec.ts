@@ -12,6 +12,7 @@ import {
   tenantIdOf,
   test,
   uniqueEmail,
+  withDb,
 } from "./support";
 
 const PAGES = [
@@ -34,6 +35,21 @@ async function seedWorkspace(page: Page) {
     data: { pathPrefix: "/orders", targetUrl: "http://127.0.0.1:9/" },
   });
   await page.request.post(`${GATEWAY_URL}/keys`, { data: { name: "ci-runner" } });
+  // One of a pair with the same name, with a limit, and with an end so close that a grace
+  // period is cut short: everything that the keys page can say about a key.
+  const replaced = await page.request.post(`${GATEWAY_URL}/keys`, {
+    data: {
+      name: "a-partner-with-a-long-name-that-has-no-place-to-break-on-a-phone",
+      expiresInDays: 1,
+      rateLimit: { strategy: "leaky_bucket", capacity: 1_000_000, refillRate: 0.001, windowMs: 60_000 },
+    },
+  });
+  await page.request.post(`${GATEWAY_URL}/keys/${(await replaced.json()).key.id}/rotate`, {
+    data: { gracePeriodMinutes: 60 },
+  });
+  const retired = await page.request.post(`${GATEWAY_URL}/keys`, { data: { name: "retired" } });
+  await page.request.delete(`${GATEWAY_URL}/keys/${(await retired.json()).key.id}`);
+  await withDb((sql) => sql`update api_keys set last_used_at = now() - interval '2 hours' where tenant_id = ${tenantId}`);
   await page.request.post(`${GATEWAY_URL}/webhooks`, {
     data: { url: "http://127.0.0.1:9/hook" },
   });
@@ -76,6 +92,44 @@ const OPENED: { name: string; path: string; open: (page: Page) => Promise<void> 
   },
 ];
 
+/** The dialogs of the keys page, about the key that replaced another. */
+const keyDialog = (name: string, button: string, prepare?: (page: Page) => Promise<unknown>) => ({
+  name,
+  path: "/keys",
+  open: async (page: Page) => {
+    await page.getByRole("button", { name: new RegExp(`^${button} a-partner`) }).last().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await prepare?.(page);
+  },
+});
+
+OPENED.push(
+  {
+    name: "create key form with a limit",
+    path: "/keys?new=1",
+    open: async (page) => {
+      await page.getByLabel("Rate limit for this key").selectOption("Sliding window");
+      await expect(page.getByLabel("Window (seconds)")).toBeVisible();
+    },
+  },
+  keyDialog("rotate dialog", "Rotate", async (page) => {
+    await page.getByRole("button", { name: "Rotate key" }).click();
+    await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  }),
+  keyDialog("rotate dialog, grace period cut short", "Rotate", async (page) => {
+    await page.getByRole("radio", { name: "After a grace period" }).check();
+    await expect(page.getByRole("dialog").getByRole("status")).toBeVisible();
+  }),
+  keyDialog("revoke dialog of a replaced key", "Revoke", (page) =>
+    expect(page.getByRole("dialog")).toContainText("stops by itself"),
+  ),
+  keyDialog("key limit dialog", "Limit", async (page) => {
+    await page.getByLabel("Capacity").fill("0");
+    await page.getByRole("button", { name: "Save limit" }).click();
+    await expect(page.getByText("Capacity must be between")).toBeVisible();
+  }),
+);
+
 const seriousViolations = async (page: Page, where: string) => {
   const results = await new AxeBuilder({ page }).analyze();
   return results.violations
@@ -102,7 +156,7 @@ test("a viewer sees the data but is offered no action the API would refuse", asy
 
   await page.goto("/keys");
   await expect(page.getByTestId("key-ci-runner")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Create key|Rotate|Revoke/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Create key|Limit|Rotate|Revoke/ })).toHaveCount(0);
 
   // An admin's link to a form opens the page, and not the form.
   for (const [path, row] of [["/routes?new=1", "route-/orders"], ["/keys?new=1", "key-ci-runner"]]) {
@@ -211,6 +265,8 @@ test("no serious accessibility violations on any page, in either theme", async (
   page,
   request,
 }) => {
+  // Ten pages and what opens on them, twice.
+  test.setTimeout(180_000);
   await logIn(page, await signUp(request, "axe"));
   await seedWorkspace(page);
 
@@ -257,7 +313,7 @@ test("on a phone, nothing overflows and every control is at least 44 px", async 
       if (root.scrollWidth > root.clientWidth) found.push(`page is ${root.scrollWidth} px wide`);
       const dialog = document.querySelector("dialog[open]");
       const controls = (dialog ?? document).querySelectorAll<HTMLElement>(
-        'a[href], button, input, select, textarea, summary, [role="radio"], [role="switch"], [role="option"]',
+        'a[href], button, input, select, textarea, summary, [role="radio"], [role="switch"], [role="option"], td [tabindex="0"]',
       );
       for (const control of controls) {
         const box = control.getBoundingClientRect();

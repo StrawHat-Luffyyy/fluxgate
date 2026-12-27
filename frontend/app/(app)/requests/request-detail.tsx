@@ -29,7 +29,7 @@ export function RequestStatus({ request }: { request: LoggedRequest }) {
  */
 const explain = ({ statusCode, rateLimited, upstreamCalled, routePrefix }: LoggedRequest) => {
   if (rateLimited) {
-    return "The rate limit turned this request away. It did not reach your service.";
+    return "A rate limit turned this request away, either the workspace's or this key's own. It did not reach your service.";
   }
   if (!upstreamCalled) {
     if (statusCode === 404) {

@@ -81,8 +81,8 @@ in for the latency window on routes with too few requests for it.
   are forwarded and `traceId` is logged. Logs are JSON, one object per line.
 * `GET /health` returns `{status, modelVersion, kafkaConnected, lastMessageAt, processed, anomalies,
   dlq, alertFailures}`; HTTP 503 when the loop has not started or hit a fatal error. `anomalies`
-  counts alerts sent. `kafkaConnected` is a best-effort signal: it turns false on a Kafka error event
-  and back to true after 30 s without one.
+  counts alerts sent. `kafkaConnected` turns true when a message arrives. After 15 s without one the
+  consumer asks the broker, every 15 s, and the answer decides.
 * `GET /metrics` has the same and more for Prometheus, listed in `metrics.py`. There are no tenant or
   route labels.
 

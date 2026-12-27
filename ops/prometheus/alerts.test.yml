@@ -134,3 +134,176 @@ tests:
             exp_annotations:
               summary: "120 webhook deliveries are waiting"
               runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgatewebhookbacklog
+
+  - name: the consumer stops, and later comes back
+    interval: 15s
+    input_series:
+      - series: 'up{job="fluxgate-consumer",instance="ai-service:8090"}'
+        values: "1x40 0x40 1x40"
+      # What it exported ends with it, and must not count as anything else.
+      - series: 'fluxgate_consumer_lag{instance="ai-service:8090",partition="0"}'
+        values: "0x40 stale"
+      - series: 'fluxgate_consumer_kafka_connected{instance="ai-service:8090"}'
+        values: "1x40 stale"
+    alert_rule_test:
+      - { eval_time: 10m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+      - { eval_time: 14m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+      - eval_time: 15m30s
+        alertname: FluxGateConsumerDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: fluxgate-consumer, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "ai-service:8090 is down or restarting, so traffic is not checked for incidents"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumerdown
+      - { eval_time: 18m, alertname: FluxGateConsumerDisconnected, exp_alerts: [] }
+      - { eval_time: 18m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+      - { eval_time: 24m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+
+  - name: the consumer crashes a few seconds after every start
+    interval: 15s
+    input_series:
+      - series: 'up{job="fluxgate-consumer",instance="ai-service:8090"}'
+        values: "1x20 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: FluxGateConsumerDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: fluxgate-consumer, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "ai-service:8090 is down or restarting, so traffic is not checked for incidents"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumerdown
+
+  - name: the whole deployment starts, and later the consumer is replaced
+    interval: 15s
+    input_series:
+      - series: 'up{job="fluxgate-consumer",instance="ai-service:8090"}'
+        values: "0x2 1x40 0x3 1x40"
+    alert_rule_test:
+      - { eval_time: 1m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+      - { eval_time: 2m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+      - { eval_time: 12m, alertname: FluxGateConsumerDown, exp_alerts: [] }
+
+  - name: Kafka restarts, and later stays away
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_consumer_kafka_connected{instance="ai-service:8090"}'
+        values: "1x20 0x6 1x20 0x20"
+      - series: 'fluxgate_consumer_lag{instance="ai-service:8090",partition="0"}'
+        values: "0x51 stale"
+      - series: 'fluxgate_consumer_messages_total{instance="ai-service:8090",outcome="processed"}'
+        values: "0+300x47 14100x20"
+    alert_rule_test:
+      - { eval_time: 6m45s, alertname: FluxGateConsumerDisconnected, exp_alerts: [] }
+      - { eval_time: 13m, alertname: FluxGateConsumerDisconnected, exp_alerts: [] }
+      - eval_time: 15m
+        alertname: FluxGateConsumerDisconnected
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "ai-service:8090 cannot reach Kafka, so traffic is not checked for incidents"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumerdisconnected
+      - { eval_time: 15m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+
+  - name: traffic grows beyond what the consumer can read
+    interval: 15s
+    input_series:
+      # 1,000 a second are read. From minute five, 200 a second more arrive.
+      - series: 'fluxgate_consumer_messages_total{instance="ai-service:8090",outcome="processed"}'
+        values: "0+15000x160"
+      - series: 'fluxgate_consumer_messages_total{instance="ai-service:8090",outcome="replayed"}'
+        values: "0x160"
+      - series: 'fluxgate_consumer_lag{instance="ai-service:8090",partition="0"}'
+        values: "0x20 0+2000x140"
+      - series: 'fluxgate_consumer_lag{instance="ai-service:8090",partition="1"}'
+        values: "0x20 500+1000x140"
+    alert_rule_test:
+      # A minute of work is waiting from minute ten.
+      - { eval_time: 19m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+      - eval_time: 25m15s
+        alertname: FluxGateConsumerBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "ai-service:8090 is behind: at its pace, what is waiting takes 4m 0s"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumerbehind
+
+  - name: the consumer answers, but reads nothing of what is waiting
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_consumer_messages_total{instance="ai-service:8090",outcome="processed"}'
+        values: "0+15x20 300x80"
+      - series: 'fluxgate_consumer_lag{instance="ai-service:8090",partition="0"}'
+        values: "0x20 0+1x80"
+    alert_rule_test:
+      - { eval_time: 14m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+      - eval_time: 22m
+        alertname: FluxGateConsumerBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "ai-service:8090 is behind: at its pace, what is waiting takes +Inf"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumerbehind
+
+  - name: a restarted consumer replays for three minutes, and a busy one always has some messages waiting
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_consumer_messages_total{instance="restarted:8090",outcome="replayed"}'
+        values: "0+400000x12 4800000x80"
+      - series: 'fluxgate_consumer_messages_total{instance="restarted:8090",outcome="processed"}'
+        values: "0x12 0+1500x80"
+      - series: 'fluxgate_consumer_lag{instance="restarted:8090",partition="0"}'
+        values: "4800000-400000x12 0x80"
+      - series: 'fluxgate_consumer_messages_total{instance="busy:8090",outcome="processed"}'
+        values: "0+300000x92"
+      - series: 'fluxgate_consumer_lag{instance="busy:8090",partition="0"}'
+        values: "20000x92"
+      # Nothing to read and nothing waiting.
+      - series: 'fluxgate_consumer_messages_total{instance="idle:8090",outcome="processed"}'
+        values: "0x92"
+      - series: 'fluxgate_consumer_lag{instance="idle:8090",partition="0"}'
+        values: "0x92"
+    alert_rule_test:
+      - { eval_time: 2m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+      - { eval_time: 11m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+      - { eval_time: 22m, alertname: FluxGateConsumerBehind, exp_alerts: [] }
+
+  - name: alerts fail while the gateway is replaced, and later for longer
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_consumer_alerts_failing{instance="ai-service:8090"}'
+        values: "0x20 1x8 0x20 1x40"
+      - series: 'fluxgate_consumer_alerts_total{instance="ai-service:8090",outcome="rejected"}'
+        values: "0x90"
+      - series: 'fluxgate_consumer_alerts_total{instance="ai-service:8090",outcome="failed"}'
+        values: "0x20 0+3x8 24x20 24+3x40"
+      - series: 'fluxgate_consumer_alerts_total{instance="ai-service:8090",outcome="sent"}'
+        values: "0+1x90"
+    alert_rule_test:
+      - { eval_time: 7m, alertname: FluxGateConsumerAlertsFailing, exp_alerts: [] }
+      - { eval_time: 12m, alertname: FluxGateConsumerAlertsFailing, exp_alerts: [] }
+      - { eval_time: 16m, alertname: FluxGateConsumerAlertsFailing, exp_alerts: [] }
+      - eval_time: 19m
+        alertname: FluxGateConsumerAlertsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "The gateway does not accept the incidents that ai-service:8090 finds"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumeralertsfailing
+
+  - name: the gateway rejects a single alert for good
+    interval: 15s
+    input_series:
+      - series: 'fluxgate_consumer_alerts_failing{instance="ai-service:8090"}'
+        values: "0x120"
+      - series: 'fluxgate_consumer_alerts_total{instance="ai-service:8090",outcome="rejected"}'
+        values: "0x20 1x100"
+    alert_rule_test:
+      - { eval_time: 8m, alertname: FluxGateConsumerAlertsFailing, exp_alerts: [] }
+      - eval_time: 12m
+        alertname: FluxGateConsumerAlertsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "ai-service:8090" }
+            exp_annotations:
+              summary: "The gateway does not accept the incidents that ai-service:8090 finds"
+              runbook_url: https://github.com/StrawHat-Luffyyy/fluxgate/blob/main/docs/Runbook.md#fluxgateconsumeralertsfailing
+      - { eval_time: 17m, alertname: FluxGateConsumerAlertsFailing, exp_alerts: [] }

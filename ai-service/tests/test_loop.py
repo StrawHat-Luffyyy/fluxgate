@@ -33,6 +33,7 @@ class FakeKafka:
         self.positions, self.paused, self.commits, self.asked = {}, set(), [], []
         self.commit_error = None
         self.times_known = True
+        self.reachable = True
 
     def start(self, worker):
         self.worker = worker
@@ -70,6 +71,10 @@ class FakeKafka:
                 self.positions[p] += len(batch)
                 result += batch
         return result
+
+    def list_topics(self, topic, timeout):
+        if not self.reachable:
+            raise KafkaException(KafkaError(KafkaError._TRANSPORT))
 
     def pause(self, tps): self.paused |= {t.partition for t in tps}
     def resume(self, tps): self.paused -= {t.partition for t in tps}
@@ -127,6 +132,25 @@ def test_a_gateway_that_is_down_is_not_asked_again_at_once(scorer, monkeypatch):
     kafka = FakeKafka({0: ordinary(0, 2) + [outlier(60)]})
     run(scorer, kafka, alerts)
     assert len(alerts.errors) == 99 and kafka.commits == []
+
+
+def test_one_partition_whose_alert_fails_is_reported_until_it_is_delivered(scorer):
+    class OnlyTheOther(FakeAlerts):
+        def send(self, payload, request_id, trace):
+            if payload["requestId"] == "stuck" and kafka.round < 8:
+                raise TransientAlertError("500")
+            super().send(payload, request_id, trace)
+
+    stuck = outlier(60)
+    body = json.loads(stuck.value())
+    stuck = FakeMsg(json.dumps({**body, "requestId": "stuck"}).encode(), 60)
+    seen = {}
+    kafka = FakeKafka({0: ordinary(0, 2) + [stuck], 1: ordinary(0, 2) + [outlier(60)]}, rounds=12)
+    note = lambda: seen.update({kafka.round: kafka.worker.health.snapshot()[1]["status"]})  # noqa: E731
+    kafka.script = {n: note for n in range(2, 12)}
+    _, p, _ = run(scorer, kafka, OnlyTheOther())
+    assert len(p.alerts.sent) == 2, "the other partition's alert went out meanwhile"
+    assert [seen[n] for n in range(2, 8)] == ["degraded"] * 6 and seen[11] == "ok"
 
 
 def test_a_dlq_outage_holds_the_partition_until_it_is_over(scorer):
@@ -205,6 +229,7 @@ def test_a_revoked_partition_is_dropped_with_what_it_had_not_delivered(scorer):
     kafka.script = {3: revoke}
     code, p, worker = run(scorer, kafka, FakeAlerts(*[TransientAlertError("503")] * 2))
     assert code == 0 and worker.partitions == {} and kafka.commits == [] and p.alerts.sent == []
+    assert p.health.alerts_failing is False, "it is the next owner's to deliver"
     assert 'lag{partition="0"}' not in p.health.render_metrics()
 
 
@@ -217,6 +242,29 @@ def test_errors_keep_the_loop_going_unless_they_are_fatal(scorer):
     kafka = FakeKafka({0: []}, script={1: lambda: [FakeMsg(None, error=Err(KafkaError._FATAL, fatal=True))]})
     code, p, _ = run(scorer, kafka)
     assert code == 1 and p.health.snapshot()[0] == 503
+
+
+def test_a_broker_that_is_gone_is_noticed_although_the_client_reports_nothing(scorer, monkeypatch):
+    monkeypatch.setattr(module, "SILENCE_SECONDS", -1)
+    seen = []
+    kafka = FakeKafka({0: ordinary(0, 2)}, rounds=6)
+
+    def note(reachable):
+        def step():
+            seen.append(kafka.worker.health.kafka_connected)
+            kafka.reachable = reachable
+        return step
+
+    kafka.script = {3: note(False), 5: note(True)}
+    code, p, _ = run(scorer, kafka)
+    assert code == 0 and seen == [True, False] and p.health.kafka_connected is True
+
+
+def test_a_consumer_that_never_reached_the_broker_does_not_claim_it_did(scorer):
+    kafka = FakeKafka({0: []}, rounds=2)
+    kafka.reachable = False
+    _, p, _ = run(scorer, kafka)
+    assert p.health.kafka_connected is False
 
 
 def test_a_failed_commit_is_made_up_for_by_the_next_and_a_fatal_one_ends_the_process(scorer):

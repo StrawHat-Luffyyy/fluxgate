@@ -1,12 +1,11 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ban, KeyRound, Plus, RefreshCw } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { Ban, Gauge, KeyRound, Plus, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
 import { toast } from "sonner";
 import { Button, IconButton } from "@/components/ui/button";
-import { ConfirmDialog, Modal } from "@/components/ui/dialog";
-import { FormError, TextField, useFocusFirstInvalid } from "@/components/ui/field";
 import {
   Badge,
   EmptyState,
@@ -14,156 +13,52 @@ import {
   PageHeader,
   Panel,
   ReadOnlyNote,
+  StaleBanner,
   TableSkeleton,
 } from "@/components/ui/primitives";
 import { CurlSnippet } from "@/components/curl-snippet";
 import { SecretDialog } from "@/components/ui/secret-dialog";
 import { TableWrap } from "@/components/ui/table";
-import { api, errorMessage, fieldErrorFrom } from "@/lib/api";
-import { formatDate, formatRelative } from "@/lib/format";
-import { stateOf } from "@/lib/keys";
+import { api, errorMessage } from "@/lib/api";
+import { formatDate, formatDateTime, formatRelative } from "@/lib/format";
+import { arrangeKeys, isWorking } from "@/lib/keys";
 import { queryKeys, useKeys, useMe, useRoutes } from "@/lib/queries";
+import { summarizeRateLimit } from "@/lib/rate-limit";
 import type { ApiKey } from "@/lib/types";
 import { useCreateDialog } from "@/lib/use-create-dialog";
-import { validateNumber } from "@/lib/validate";
-
-interface IssuedKey {
-  key: ApiKey;
-  apiKey: string;
-}
+import { CreateKeyDialog } from "./create-key-dialog";
+import { KeyLimitDialog } from "./key-limit-dialog";
+import { LastUsed } from "./last-used";
+import { RevokeKeyDialog } from "./revoke-key-dialog";
+import { RotateKeyDialog } from "./rotate-key-dialog";
 
 const STATE_BADGE = {
   active: <Badge tone="ok">Active</Badge>,
+  replaced: <Badge tone="warn">Replaced</Badge>,
   expired: <Badge tone="warn">Expired</Badge>,
   revoked: <Badge>Revoked</Badge>,
 };
 
-function CreateKeyDialog({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: (rawKey: string) => void;
-}) {
-  const client = useQueryClient();
-  const [name, setName] = useState("");
-  const [days, setDays] = useState("");
-  const [errors, setErrors] = useState<{ name?: string; expiresInDays?: string }>({});
-  const [formError, setFormError] = useState<string>();
-  useFocusFirstInvalid(errors);
-
-  const create = useMutation({
-    // The secret is handed over here rather than returned, so that it never becomes
-    // mutation data, which the query cache would hold on to.
-    mutationFn: async () => {
-      const issued = await api<IssuedKey>("/keys", {
-        method: "POST",
-        body: { name: name.trim(), ...(days.trim() ? { expiresInDays: Number(days) } : {}) },
-      });
-      onCreated(issued.apiKey);
-    },
-    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.keys }),
-    onError: (err) => {
-      const { field, message } = fieldErrorFrom(err, ["name", "expiresInDays"]);
-      if (field) setErrors({ [field]: message });
-      else setFormError(message);
-    },
-  });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = name.trim();
-    const found = {
-      name: !trimmed
-        ? "Name the key after the client that will use it."
-        : trimmed.length > 80
-          ? "Use 80 characters or fewer."
-          : undefined,
-      expiresInDays: days.trim()
-        ? validateNumber(days, { min: 1, max: 3650, integer: true, label: "Expiry" })
-        : undefined,
-    };
-    setErrors(found);
-    setFormError(undefined);
-    if (!found.name && !found.expiresInDays) create.mutate();
-  };
-
-  return (
-    <Modal
-      open
-      title="Create API key"
-      description="Clients send this as a bearer token on requests to the gateway."
-      onClose={onClose}
-      onSubmit={submit}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={create.isPending}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" loading={create.isPending}>
-            Create key
-          </Button>
-        </>
-      }
-    >
-      <FormError>{formError}</FormError>
-      <TextField
-        label="Name"
-        data-autofocus
-        placeholder="billing-service"
-        value={name}
-        error={errors.name}
-        onChange={(event) => setName(event.target.value)}
-      />
-      <TextField
-        label="Expires after (days)"
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={3650}
-        value={days}
-        error={errors.expiresInDays}
-        hint="Optional. Leave empty for a key that does not expire."
-        onChange={(event) => setDays(event.target.value)}
-      />
-    </Modal>
-  );
-}
+const Hint = ({ children }: { children: string }) => (
+  <span className="font-mono whitespace-nowrap">{children}</span>
+);
 
 export function KeysView() {
   const client = useQueryClient();
   const { data: me } = useMe();
   const canEdit = me?.role === "admin";
-  const { data: keys, error, isPending, refetch } = useKeys();
+  // Keys stop working, and are used, while nobody touches this page.
+  const { data: keys, error, isPending, refetch, dataUpdatedAt } = useKeys(true, 30_000);
   const { data: routes } = useRoutes();
   const { creating, setCreating } = useCreateDialog(canEdit);
-  const [rotating, setRotating] = useState<ApiKey>();
-  const [revoking, setRevoking] = useState<ApiKey>();
-  const [secret, setSecret] = useState<string | null>(null);
+  const [action, setAction] = useState<{ kind: "limit" | "rotate" | "revoke"; id: string }>();
+  const [secret, setSecret] = useState<{ value: string; oldKey?: string } | null>(null);
 
-  // Keys that still work come first; the gateway returns newest first within each.
-  const sorted = useMemo(
-    () =>
-      keys
-        ?.map((key) => ({ key, state: stateOf(key) }))
-        .sort((a, b) => Number(a.state !== "active") - Number(b.state !== "active")),
-    [keys],
-  );
-
-  // Not optimistic: the response carries the only copy of the new secret, which is
-  // handed over here so that it never becomes mutation data in the query cache.
-  const rotate = useMutation({
-    mutationFn: async (key: ApiKey) => {
-      const issued = await api<IssuedKey>(`/keys/${key.id}/rotate`, { method: "POST" });
-      setRotating(undefined);
-      setSecret(issued.apiKey);
-    },
-    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.keys }),
-    onError: (err) => {
-      setRotating(undefined);
-      toast.error(errorMessage(err));
-    },
-  });
+  // Not memoized: the state of a key depends on the time as well as on the data.
+  const rows = arrangeKeys(keys ?? []);
+  // Looked up again on each render, so that an open dialog shows the latest use of its key.
+  const target = rows.find((row) => row.key.id === action?.id);
+  const closeAction = () => setAction(undefined);
 
   const revoke = useMutation({
     mutationFn: (key: ApiKey) => api(`/keys/${key.id}`, { method: "DELETE" }),
@@ -171,8 +66,8 @@ export function KeysView() {
       await client.cancelQueries({ queryKey: queryKeys.keys });
       const previous = client.getQueryData<ApiKey[]>(queryKeys.keys);
       const revokedAt = new Date().toISOString();
-      client.setQueryData<ApiKey[]>(queryKeys.keys, (rows) =>
-        rows?.map((row) => (row.id === key.id ? { ...row, revokedAt } : row)),
+      client.setQueryData<ApiKey[]>(queryKeys.keys, (current) =>
+        current?.map((row) => (row.id === key.id ? { ...row, revokedAt } : row)),
       );
       return { previous };
     },
@@ -200,12 +95,17 @@ export function KeysView() {
           ) : undefined
         }
       />
+      {error && keys && (
+        <div className="mb-3">
+          <StaleBanner error={error} updatedAt={dataUpdatedAt} />
+        </div>
+      )}
       <Panel flush>
         {isPending ? (
           <TableSkeleton />
-        ) : error ? (
+        ) : !keys ? (
           <ErrorState error={error} onRetry={() => refetch()} />
-        ) : sorted?.length === 0 ? (
+        ) : rows.length === 0 ? (
           <EmptyState
             icon={KeyRound}
             title="No API keys yet"
@@ -221,101 +121,155 @@ export function KeysView() {
             send traffic.
           </EmptyState>
         ) : (
-          <TableWrap label="API keys">
-            <thead>
-              <tr>
-                <th scope="col">Key</th>
-                <th scope="col">Status</th>
-                <th scope="col" className="hidden sm:table-cell">Created</th>
-                <th scope="col" className="hidden sm:table-cell">Expires</th>
-                {canEdit && <th scope="col" className="w-0"><span className="sr-only">Actions</span></th>}
-              </tr>
-            </thead>
-            <tbody>
-              {sorted?.map(({ key, state }) => (
-                <tr key={key.id} data-testid={`key-${key.name}`} data-state={state}>
-                  <td className={state === "active" ? "" : "opacity-70"}>
-                    <div className="font-medium">{key.name}</div>
-                    <div className="font-mono text-xs whitespace-nowrap text-fg-3">{key.hint}</div>
-                  </td>
-                  <td>{STATE_BADGE[state]}</td>
-                  <td className="hidden whitespace-nowrap text-fg-2 sm:table-cell">
-                    {formatRelative(key.createdAt)}
-                  </td>
-                  <td className="hidden whitespace-nowrap text-fg-2 sm:table-cell">
-                    {key.expiresAt ? formatDate(key.expiresAt) : "Never"}
-                  </td>
-                  {canEdit && (
-                    <td>
-                      {!key.revokedAt && (
-                        <div className="flex justify-end gap-0.5">
-                          {/* The new key inherits the expiry, so rotating an expired key would issue a dead one. */}
-                          {state === "active" && (
-                            <IconButton label={`Rotate ${key.name}`} onClick={() => setRotating(key)}>
-                              <RefreshCw aria-hidden className="size-3.5" />
-                            </IconButton>
-                          )}
-                          <IconButton label={`Revoke ${key.name}`} onClick={() => setRevoking(key)}>
-                            <Ban aria-hidden className="size-3.5" />
-                          </IconButton>
-                        </div>
-                      )}
-                    </td>
-                  )}
+          <>
+            <TableWrap label="API keys">
+              <thead>
+                <tr>
+                  <th scope="col">Key</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="hidden sm:table-cell">Last used</th>
+                  <th scope="col" className="hidden xl:table-cell">Key limit</th>
+                  <th scope="col" className="hidden xl:table-cell">Created</th>
+                  <th scope="col" className="hidden md:table-cell">Expires</th>
+                  {canEdit && <th scope="col" className="w-0"><span className="sr-only">Actions</span></th>}
                 </tr>
-              ))}
-            </tbody>
-          </TableWrap>
+              </thead>
+              <tbody>
+                {rows.map(({ key, state, replacement, replaces }) => {
+                  const act = (kind: "limit" | "rotate" | "revoke") => () => setAction({ kind, id: key.id });
+                  return (
+                    <tr key={key.id} data-testid={`key-${key.name}`} data-state={state}>
+                      <td>
+                        <div className={`font-medium break-words ${isWorking(state) ? "" : "text-fg-3"}`}>
+                          {key.name}
+                        </div>
+                        <div className="text-xs text-fg-3"><Hint>{key.hint}</Hint></div>
+                        {replacement && (
+                          <div className="text-xs text-fg-2">Replaced by <Hint>{replacement.hint}</Hint></div>
+                        )}
+                        {replaces && (
+                          <div className="text-xs text-fg-2">Replaces <Hint>{replaces.hint}</Hint></div>
+                        )}
+                        {/* These stand in for columns hidden at narrow widths. */}
+                        {key.rateLimit && (
+                          <div className="text-xs text-fg-2 xl:hidden">
+                            Limit: {summarizeRateLimit(key.rateLimit)}
+                          </div>
+                        )}
+                        <div className="text-xs text-fg-2 sm:hidden">
+                          <LastUsed at={key.lastUsedAt} prefix="Used" />
+                        </div>
+                      </td>
+                      <td>
+                        {STATE_BADGE[state]}
+                        {state === "replaced" && key.expiresAt && (
+                          <div className="mt-1 text-xs text-fg-2">
+                            Works until{" "}
+                            <time dateTime={key.expiresAt} className="sm:whitespace-nowrap">
+                              {formatDateTime(key.expiresAt)}
+                            </time>
+                          </div>
+                        )}
+                      </td>
+                      <td className="hidden text-fg-2 sm:table-cell">
+                        <LastUsed at={key.lastUsedAt} />
+                      </td>
+                      <td className="hidden text-fg-2 xl:table-cell">
+                        {key.rateLimit ? summarizeRateLimit(key.rateLimit) : "None"}
+                      </td>
+                      <td className="hidden whitespace-nowrap text-fg-2 xl:table-cell">
+                        {formatRelative(key.createdAt)}
+                      </td>
+                      <td className="hidden whitespace-nowrap text-fg-2 md:table-cell">
+                        {key.expiresAt ? formatDate(key.expiresAt) : "Never"}
+                      </td>
+                      {canEdit && (
+                        <td>
+                          {!key.revokedAt && (
+                            <div className="flex flex-col justify-end gap-0.5 sm:flex-row">
+                              {isWorking(state) && (
+                                <IconButton label={`Limit ${key.name}`} onClick={act("limit")}>
+                                  <Gauge aria-hidden className="size-3.5" />
+                                </IconButton>
+                              )}
+                              {/* The gateway replaces a key only once. And a new key inherits the
+                                  expiry, so rotating an expired one would issue a dead one. */}
+                              {state === "active" && (
+                                <IconButton label={`Rotate ${key.name}`} onClick={act("rotate")}>
+                                  <RefreshCw aria-hidden className="size-3.5" />
+                                </IconButton>
+                              )}
+                              <IconButton label={`Revoke ${key.name}`} onClick={act("revoke")}>
+                                <Ban aria-hidden className="size-3.5" />
+                              </IconButton>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </TableWrap>
+            <div className="border-t border-line px-4 py-3 text-xs text-fg-3">
+              <p className="max-w-[90ch]">
+                Last used is saved about once a minute, and counts every request sent with the key,
+                limited ones too. Requests from before FluxGate recorded this are not counted. A key
+                limit applies on top of the{" "}
+                <Link href="/rate-limit" className="underline">
+                  workspace&apos;s rate limit
+                </Link>
+                .
+              </p>
+            </div>
+          </>
         )}
       </Panel>
 
       {creating && (
         <CreateKeyDialog
           onClose={() => setCreating(false)}
-          onCreated={(rawKey) => {
+          onCreated={(value) => {
             setCreating(false);
-            setSecret(rawKey);
+            setSecret({ value });
           }}
         />
       )}
-      <ConfirmDialog
-        open={Boolean(rotating)}
-        title={`Rotate "${rotating?.name}"?`}
-        body={`The current key stops working immediately. Clients need the new key before they can send traffic again. ${
-          rotating?.expiresAt
-            ? `The new key keeps the same expiry: ${formatDate(rotating.expiresAt)}.`
-            : "The new key does not expire, like the current one."
-        }`}
-        confirmLabel="Rotate key"
-        pending={rotate.isPending}
-        onClose={() => setRotating(undefined)}
-        onConfirm={() => rotating && rotate.mutate(rotating)}
-      />
-      <ConfirmDialog
-        open={Boolean(revoking)}
-        danger
-        title={`Revoke "${revoking?.name}"?`}
-        body="Requests using this key will be refused straight away. This cannot be undone."
-        confirmLabel="Revoke key"
-        onClose={() => setRevoking(undefined)}
-        onConfirm={() => {
-          if (revoking) revoke.mutate(revoking);
-          setRevoking(undefined);
-        }}
-      />
+      {target && action?.kind === "limit" && <KeyLimitDialog apiKey={target.key} onClose={closeAction} />}
+      {target && action?.kind === "rotate" && (
+        <RotateKeyDialog
+          apiKey={target.key}
+          onClose={closeAction}
+          onRotated={(value, oldKey) => {
+            closeAction();
+            setSecret({ value, oldKey });
+          }}
+        />
+      )}
+      {target && action?.kind === "revoke" && (
+        <RevokeKeyDialog
+          row={target}
+          onClose={closeAction}
+          onConfirm={() => {
+            revoke.mutate(target.key);
+            closeAction();
+          }}
+        />
+      )}
       <SecretDialog
-        secret={secret}
+        secret={secret?.value ?? null}
         title="Your new API key"
         description="Send it as: Authorization: Bearer <key>"
         onClose={() => setSecret(null)}
       >
+        {secret?.oldKey && <p className="text-sm text-fg-2">{secret.oldKey}</p>}
         {secret && routes?.[0] && (
           <section aria-label="Try it" className="border-t border-line pt-4">
             <h3 className="text-sm font-semibold">Try it now</h3>
             <p className="mt-0.5 mb-2 text-sm text-fg-2">
               This command has the key in it and calls your {routes[0].pathPrefix} route.
             </p>
-            <CurlSnippet prefix={routes[0].pathPrefix} apiKey={secret} />
+            <CurlSnippet prefix={routes[0].pathPrefix} apiKey={secret.value} />
           </section>
         )}
       </SecretDialog>

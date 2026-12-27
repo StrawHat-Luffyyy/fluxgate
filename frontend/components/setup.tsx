@@ -7,7 +7,7 @@ import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { CurlSnippet } from "@/components/curl-snippet";
 import { ButtonLink, IconButton } from "@/components/ui/button";
 import { ErrorState, Panel, TableSkeleton } from "@/components/ui/primitives";
-import { stateOf } from "@/lib/keys";
+import { isWorking, stateOf } from "@/lib/keys";
 import { useKeys, useMe, usePulse, useRoutes } from "@/lib/queries";
 import { requestsHref } from "@/lib/request-filters";
 
@@ -25,7 +25,7 @@ const useSetup = () => {
     complete,
     pulse: pulse.data,
     route,
-    hasKey: keys.data?.some((key) => stateOf(key) === "active") ?? false,
+    hasKey: keys.data?.some((key) => isWorking(stateOf(key))) ?? false,
     ready: Boolean(routes.data && keys.data),
     error: routes.error ?? keys.error,
     retry: () => {
@@ -139,7 +139,7 @@ export function SetupChecklist() {
           }
         >
           {hasKey
-            ? "At least one key is active."
+            ? "At least one key works."
             : "Clients send a key with every request, so the gateway knows whose traffic it is."}
         </Step>
         <Step

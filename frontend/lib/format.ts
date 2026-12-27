@@ -41,6 +41,18 @@ export const formatDateTime = (iso: string) =>
     minute: "2-digit",
   });
 
+/** For times that can be long ago. The year is only there when it is not this one. */
+export const formatMinute = (iso: string) =>
+  new Date(iso).getFullYear() === new Date().getFullYear()
+    ? formatDateTime(iso)
+    : new Date(iso).toLocaleString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+
 /** For reading down a log: seconds matter, and the year does not within 7 days. */
 export const formatLogTime = (iso: string) =>
   new Date(iso).toLocaleString(undefined, {

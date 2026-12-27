@@ -173,7 +173,7 @@ docker compose up -d --wait --force-recreate --no-deps gateway
 
 **`redis_password`:** delete it together with `redis_url`, then recreate `redis gateway`. This empties the caches and rate-limit buckets. **`metrics_token`:** recreate `gateway prometheus`.
 
-**A tenant's webhook secret** is the tenant's to rotate, on the Webhooks page. Both secrets sign for 24 hours, and a receiver must accept a request if any `v1` value matches. **A tenant's API key** is rotated on the API keys page. The old one stops working within about 5 seconds. If clients cannot all switch together, rotate with a grace period, and both keys work until it ends: `POST /keys/{id}/rotate` with `{"gracePeriodMinutes": 60}`.
+**A tenant's webhook secret** is the tenant's to rotate, on the Webhooks page. Both secrets sign for 24 hours, and a receiver must accept a request if any `v1` value matches. **A tenant's API key** is rotated on the API keys page. An admin chooses there whether the old one stops at once, within about 5 seconds, or after a grace period, during which both keys work. Through the API it is `POST /keys/{id}/rotate`, with `{"gracePeriodMinutes": 60}` for a grace period.
 
 If a secret has leaked, rotate it now, and also look for its use. For `jwt_secret`, a forged session still has to name a real row in `sessions`. For `secrets_encryption_key`, the webhook secrets it protected have leaked with it, so ask tenants to rotate theirs.
 
@@ -248,9 +248,18 @@ docker compose logs --tail=100 gateway
 docker compose exec gateway wget -qO- http://127.0.0.1:3000/health/ready
 ```
 
+For the four whose names start with `FluxGateConsumer`, look at the consumer instead. It is the service `ai-service`, which finds incidents in the traffic that the gateway writes to Kafka (Redpanda here):
+
+```bash
+docker compose logs --tail=100 ai-service
+docker compose exec prometheus wget -qO- http://ai-service:8090/metrics | grep -E '^fluxgate_consumer_(lag|messages|alerts|kafka)'
+```
+
+While one of those four fires, requests are still proxied, limited and recorded, and incidents that are already in the dashboard stay there. What is missing is new incidents, updates to open ones, and their webhooks. Traffic that was not read waits in Kafka for up to seven days, so they arrive late rather than never, except where an entry says otherwise.
+
 ### FluxGateDown
 
-Prometheus has not been able to read the gateway's metrics for a minute. **No other alert can fire until it can.**
+Prometheus has not been able to read the gateway's metrics for a minute. **No other alert about the gateway can fire until it can.**
 
 - **The gateway is not running, or restarts in a loop:** its last log lines say why. `Invalid environment variables` lists each one. If it began with an upgrade, [roll back](#roll-back).
 - **The gateway works, but Prometheus reports 401:** the two have different metrics tokens. Recreate both, as in [Rotate secrets](#rotate-secrets).
@@ -306,6 +315,68 @@ docker compose exec -T postgres psql -U fluxgate -c \
 
 The number comes from the queue in Redis. During a Redis outage it stands still, and deliveries wait in the database without being counted here.
 
+### FluxGateConsumerDown
+
+Prometheus could not read the consumer's metrics in most of the last five minutes: it is stopped, or it keeps crashing. **The other three alerts about it cannot fire meanwhile.**
+
+```bash
+docker compose ps -a ai-service
+docker inspect "$(docker compose ps -aq ai-service)" --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}'
+```
+
+- **Its status is `exited` and it does not restart:** someone stopped it. `docker compose up -d --wait ai-service`.
+- **It restarts in a loop:** the last lines of its log say why. `configuration error` names the setting, and `cannot load model` means a damaged image. If it began with an upgrade, [roll back](#roll-back).
+- **`oom=true`:** it keeps an hour of figures for every active route. Raise its memory limit in `compose.yaml`.
+- **It runs, and its log looks normal:** then it is Prometheus that cannot reach it. <http://localhost:9090/targets> shows the error.
+
+After it starts, it first reads up to three hours again to rebuild its baselines, and then what was missed. The alert ends about three minutes after the consumer is back.
+
+### FluxGateConsumerDisconnected
+
+The consumer runs, but for two minutes Kafka has not answered it. **Events can be lost for good:** the gateway holds 10,000 while it cannot reach Kafka either, and then drops the oldest. [FluxGateTelemetryDropped](#fluxgatetelemetrydropped) fires when that begins.
+
+```bash
+docker compose ps -a redpanda
+docker compose logs --tail=50 redpanda
+docker compose exec redpanda rpk cluster health
+```
+
+- **Redpanda is stopped:** `docker compose up -d --wait redpanda`. The gateway and the consumer reconnect by themselves. The consumer may restart once while doing so.
+- **Its log mentions disk space:** Redpanda stops accepting writes when the disk is nearly full. Free some space on the host.
+- **Redpanda is healthy:** the consumer cannot reach it. `docker compose exec ai-service python -c "import socket; socket.create_connection(('redpanda', 9092), 5)"` prints nothing when the network is fine. If it is, `docker compose restart ai-service`.
+
+### FluxGateConsumerBehind
+
+For ten minutes, the messages waiting for the consumer have been more than it reads in a minute. New incidents are found late by about the time in the alert. `+Inf` means that it reads nothing although something is waiting.
+
+```bash
+docker compose exec redpanda rpk group describe fluxgate-ai-workers
+docker stats --no-stream "$(docker compose ps -q ai-service)"
+```
+
+- **Lag falls from one look to the next:** it is catching up after an outage. Wait.
+- **Lag grows and the consumer uses all the CPU it may:** there is more traffic than it can read. If its `cpus` in `compose.yaml` is below 1, raise it to that: one consumer cannot use more. Beyond that it takes a second consumer, and at most three, one for each partition of the topic. That has not been tried. Give each its own service and its own target in `prometheus.yml`, because with `--scale` Prometheus would read a different one each time. All of a tenant's traffic is in one partition, so it does not help when one tenant causes the load.
+- **Lag grows in one partition only, and the CPU is idle:** something at its front cannot be finished. If [FluxGateConsumerAlertsFailing](#fluxgateconsumeralertsfailing) fires too, start there. `DLQ write failed` in the log means that Redpanda refuses writes: check its disk.
+- **`rpk` shows no members:** the consumer has lost its place in the group. `docker compose restart ai-service`.
+
+### FluxGateConsumerAlertsFailing
+
+The consumer has found incidents that the gateway does not take. Either it has been failing for five minutes, and that partition waits until it succeeds, or the gateway has refused one for good.
+
+```bash
+docker compose logs --tail=500 ai-service | grep -E 'alert not delivered|alert rejected'
+```
+
+- **`HTTP 401`:** the two have different values of `internal_alert_secret`, usually because only one was recreated after a rotation. Recreate both, as in [Rotate secrets](#rotate-secrets). Clocks that differ by more than five minutes give the same error: compare `date` on the hosts, if there are several.
+- **`HTTP 5xx`, or an error of the connection:** the gateway is down, or cannot write to Postgres. Look at its log and at its own alerts.
+- **`alert rejected`:** these are not tried again, and **the incident is not in the dashboard.** `HTTP 404` means that the workspace no longer exists, which needs nothing. `HTTP 400` or `422` usually means that the two are not from the same release: bring them to the same one. What was rejected is in the dead-letter topic:
+
+  ```bash
+  docker compose exec redpanda rpk topic consume gateway.traffic.dlq --offset :end
+  ```
+
+Nothing has to be sent again by hand after a failure: the consumer goes on within seconds. After a rejection, the alert ends by itself ten minutes later.
+
 ## Deploy from GitHub
 
 The Release workflow runs all tests on each push to `main`. Then it builds, scans and publishes the three images. Its last job, Deploy, is off, because no host has been chosen. To turn it on:
@@ -346,5 +417,14 @@ Also carried out:
 - Both caveats of the rollback to Phase 0 happened as described, and rolling forward again repaired the webhook.
 - Every secret in [Rotate secrets](#rotate-secrets) was rotated. Sign-in, a proxied request and a webhook worked after each step.
 - Each alert was made to fire in Prometheus, with the rules as they are: by stopping the gateway, sending 40% of requests to a failing upstream, stopping Redis, sending 13,000 requests with Redpanda stopped, and queuing 500 deliveries for a receiver that never answers in time.
+- So were the four about the consumer, and each ended after the repair that its entry gives:
 
-**Not tested:** a clean Linux server, certificates from Let's Encrypt, real DNS, clients' real addresses (Docker Desktop hides them), IPv6, a CDN in front, a database much larger than this one, and the Release workflow on GitHub.
+  | Alert | Cause | Fired after | Ended |
+  | --- | --- | --- | --- |
+  | `FluxGateConsumerDown` | An empty `internal_alert_secret`, so that it restarted 13 times | 4 min 50 s | About 2.5 min after it was back |
+  | `FluxGateConsumerDisconnected` | Redpanda stopped | 2 min 26 s | 21 s after it was started |
+  | `FluxGateConsumerBehind` | 5,000 messages a second, and 0.05 of a core to read them | 10 min over the threshold | 35 s after it got its core back, with 2.2 million messages read |
+  | `FluxGateConsumerAlertsFailing` | `internal_alert_secret` rotated for the gateway only | 5 min 26 s after the first incident | 25 s after both were recreated, and the incident arrived |
+  | The same | An incident of a workspace that does not exist | 5 min 19 s | 10 min after the rejection |
+
+**Not tested:** a full disk, more than one consumer, a clean Linux server, certificates from Let's Encrypt, real DNS, clients' real addresses (Docker Desktop hides them), IPv6, a CDN in front, a database much larger than this one, and the Release workflow on GitHub.

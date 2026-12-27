@@ -35,9 +35,10 @@ Every number on screen is counted from real rows in the workspace's own request 
 
 ## Capabilities and Constraints
 
-- Three outcomes, used everywhere with these words: **passed** (answered, whatever the upstream said short of a 5xx), **limited** (stopped by the workspace's rate limit) and **failed** (answered with a 5xx).
+- Three outcomes, used everywhere with these words: **passed** (answered, whatever the upstream said short of a 5xx), **limited** (stopped by a rate limit, the workspace's or the key's own) and **failed** (answered with a 5xx).
 - The logs hold the first path segment (the route prefix), method, status, latency, sizes, key and time. They do not hold the full path, query, headers or bodies, so the interface must never suggest that it can show them.
-- One rate limit per workspace. API key rotation with a grace period, last-used times and per-key limits are being built separately.
+- One rate limit per workspace, and optionally one per API key. The key's is checked first, and a request must pass both, so it can only be stricter. Each key has a bucket of its own.
+- A rotated key stops at once or after a grace period. Until that ends it is **replaced**: it still works, and can be revoked but not rotated again. When a key was last used is about a minute behind, and unknown for use before FluxGate recorded it, so the words are "No use recorded" and never "Never used".
 - The browser cannot call `/gateway` itself, because preflight requests get a 401. A first request has to come from a terminal or another client.
 - The gateway sends no email. Invite and reset links are passed on by hand.
 - **Undecided:** hosting, pricing, and what a "plan" includes. The `plan` column exists and nothing depends on it.

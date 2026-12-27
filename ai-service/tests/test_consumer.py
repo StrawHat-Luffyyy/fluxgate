@@ -146,10 +146,9 @@ def test_a_gateway_that_is_down_keeps_the_alert_and_does_not_count_twice(scorer)
     part = p.partition()
     p.process(part, ordinary(0, 2) + [outlier(60), outlier(61, 2)])
     assert not p.deliver(part) and not p.deliver(part)
-    code, body = p.health.snapshot()
-    assert code == 200 and body["status"] == "degraded" and body["alertFailures"] == 2 and part.undelivered
+    assert p.health.snapshot()[1]["alertFailures"] == 2 and part.undelivered and part.alert_failing
     assert p.deliver(part) and len(p.alerts.sent) == 2
-    assert p.health.snapshot()[1]["status"] == "ok" and p.health.processed == 62
+    assert not part.alert_failing and p.health.processed == 62
 
 
 @pytest.mark.parametrize("producer", [FakeProducer(fail=True), FakeProducer(remaining=1)])
