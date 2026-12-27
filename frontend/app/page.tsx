@@ -123,7 +123,7 @@ export default function LandingPage() {
             <Screenshot
               name="overview"
               priority
-              alt="The Overview page of the dashboard: a sentence about the last minutes of traffic with a link to the failed requests, above a chart of the requests that passed, were limited and failed."
+              alt="The Overview page of the dashboard: an incident that is still open, and a sentence about the last minutes of traffic, each with a link to the requests behind it. Below is a chart of the requests that passed, were limited and failed."
             />
             <figcaption className="mt-2 text-sm text-fg-3">
               The dashboard, showing the demo workspace. Its traffic is generated.

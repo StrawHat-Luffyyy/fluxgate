@@ -112,7 +112,7 @@ function RateLimitForm({ config, canEdit }: { config: RateLimitConfig; canEdit: 
           </p>
           <p className="border-t border-line pt-3 text-xs text-fg-3">
             Over the limit, the gateway answers 429. A saved change reaches other gateway instances
-            within 5 seconds, or 60 if cache invalidation fails.
+            within 5 seconds.
           </p>
         </div>
       </Panel>

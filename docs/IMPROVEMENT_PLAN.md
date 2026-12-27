@@ -164,7 +164,7 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 | Sign-up to first proxied request without docs | Met: a browser test follows the checklist and runs the command it shows |
 | Overview to a failing request in three clicks | Met |
 | No serious axe violations in either theme, no overflow at 360 px, targets of at least 44 px | Met, in Chromium |
-| Landing LCP under 2.5 s and CLS under 0.1 | Not yet: there is no landing page |
+| Landing LCP under 2.5 s and CLS under 0.1 | Met: 0.2 to 0.4 s on a desktop, and 1.6 to 1.7 s as a phone on slow 4G with a CPU slowed four times. CLS is 0. Five loads each in both themes, in Chromium against the production build on this laptop |
 
 The thresholds behind the health statement are reasoned choices, not measured.
 
@@ -178,7 +178,7 @@ The thresholds behind the health statement are reasoned choices, not measured.
 - [~] Nine alert rules, each with a runbook entry. Five watch the gateway: down, error rate, fail-open, webhook backlog and dropped telemetry. Four watch the consumer: down, disconnected from Kafka, behind, and unable to deliver alerts. Writing them showed that `kafka_connected` never returned to 0, which is fixed. **Nobody is notified yet**, because there is no Alertmanager, and a consumer whose loop hangs completely is not noticed
 - [x] Runbook: deploy, upgrade, roll back, rotate secrets, back up and restore
 - [x] Backend tests are type-checked and linted, and there are tests for several instances, hung Redis, aborts and key floods
-- [~] `SECURITY.md`, README and OpenAPI are up to date. **`SECURITY.md` still needs a contact address.** The committed benchmarks, screenshots and `CLAUDE.md` are not refreshed yet
+- [~] `SECURITY.md`, README and OpenAPI are up to date. **`SECURITY.md` still needs a contact address.** The benchmarks and screenshots are from the finished code. The changes to `CLAUDE.md` are drafted and not applied yet
 
 | Criterion | Result |
 | --- | --- |
@@ -190,7 +190,9 @@ The thresholds behind the health statement are reasoned choices, not measured.
 
 They were built side by side and then combined, on 27 December 2026. On the combined code: 587 unit and integration tests, 135 Python tests, 54 browser tests, and 13 end-to-end tests passed, with one skipped on Windows. The rehearsal deployment and the demo ran, and a database with 400,000 request logs was upgraded from Phase 1, with totals that match its rows exactly. The code from Phase 1 passed its own tests on the new schema, so rolling back works.
 
-Combining them showed three problems that none had alone. The demo and the rehearsal both expected an alert too early for the new detectors, and the Activity page lacked wording for new actions. All are fixed. A malformed cursor also gave a 500 on `/audit` and `/incidents`, and now gives a 400.
+The incident screens, the landing page, the screens for API keys and the consumer alerts were built and combined in the same way afterwards. With those: 602 unit and integration tests, 138 Python tests, 107 browser tests, and 13 end-to-end tests passed, with one skipped on Windows. Breaking 13 of the new guarantees one at a time made a test fail each time. The incident pages were also checked with the real detectors in the Docker stack: after 17 quiet minutes, six minutes of failures, slow answers, refused logins and a surge, on a route each, opened four incidents with the right figures. All four closed by themselves ten quiet minutes later, and nothing else was reported.
+
+Combining the first four showed three problems that none had alone. The demo and the rehearsal both expected an alert too early for the new detectors, and the Activity page lacked wording for new actions. All are fixed. A malformed cursor also gave a 500 on `/audit` and `/incidents`, and now gives a 400.
 
 **Not verified:** anything on GitHub Actions, a clean Linux server, or real traffic.
 

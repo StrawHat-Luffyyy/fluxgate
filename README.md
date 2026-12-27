@@ -1,6 +1,6 @@
 # FluxGate
 
-FluxGate is a multi-tenant API gateway. Tenants put their upstream services behind it and get API key auth, per-tenant rate limiting, request analytics, and anomaly alerts delivered as signed webhooks. It is a Hono gateway on Node, a Next.js dashboard, and a Python consumer that scores traffic from Kafka. Everything below can be checked against the code, a test, or a command you can run.
+FluxGate is a multi-tenant API gateway. Tenants put their upstream services behind it and get API key auth, per-tenant rate limiting, request analytics, and incident alerts delivered as signed webhooks. It is a Hono gateway on Node, a Next.js dashboard, and a Python consumer that finds incidents in the traffic it reads from Kafka. Everything below can be checked against the code, a test, or a command you can run.
 
 ![Overview page of the FluxGate dashboard](docs/screenshots/overview-dark.png)
 
@@ -81,7 +81,7 @@ One request ID and trace ID follow this whole path through the logs of every pro
 
 | | |
 | --- | --- |
-| ![Anomalies](docs/screenshots/anomalies-dark.png) | ![Webhooks](docs/screenshots/webhooks-dark.png) |
+| ![Incidents](docs/screenshots/anomalies-dark.png) | ![Webhooks](docs/screenshots/webhooks-dark.png) |
 | ![Rate limits](docs/screenshots/rate-limit-dark.png) | ![Light theme](docs/screenshots/overview-light.png) |
 
 ## Benchmarks
