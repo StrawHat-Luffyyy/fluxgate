@@ -14,9 +14,9 @@ An audit in December 2026 found a sound foundation, so this is hardening and tar
 | --- | --- | --- |
 | 0 | Trustworthy baseline: safe dependencies, correct error attribution, truthful docs | Done, see its limits below |
 | 1 | Security hardening | Done, see its limits below |
-| 2 | Resilience and performance | Done, except screens for the new key features |
+| 2 | Resilience and performance | Done |
 | 3 | Detection that earns trust | Done on synthetic data, with one weak spot |
-| 4 | Product and design | Incident screens and landing page left |
+| 4 | Product and design | Done, checked in Chromium only |
 | 5 | Deployment readiness | Done on one machine, not on a server or GitHub |
 
 ## Findings, by priority
@@ -111,7 +111,7 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 - [x] A cap on concurrent requests per tenant. Webhooks have a cap per endpoint and per tenant, and an ordered sweeper that skips rows in backoff
 - [x] Retention in small batches behind an advisory lock, and single-flight on analytics in each process. Rollups were needed: at 5 million rows the 7-day overview took 11.2 s at p95, and with hourly totals 406 ms
 - [x] Metrics that separate upstream time from gateway overhead, buckets up to 30 s, shutdown on an unhandled rejection, and a keep-alive longer than a load balancer's
-- [x] A grace period when rotating a key, last-used time, and optional limits per key. Only through the API: the screens for them are still to do
+- [x] A grace period when rotating a key, last-used time, and optional limits per key, in the API and the dashboard. The rotate dialog makes you choose the period, because the wrong one either breaks clients or leaves a leaked key working
 
 | Criterion | Result |
 | --- | --- |
@@ -151,12 +151,12 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 **Direction: evolve, not replace.** The structure, tokens and accessibility are sound, but the look is interchangeable with other tools. Keep Geist, the ink-coloured primary buttons and the gate mark. Build a signature from that mark: a traffic "flow" line that shows real passed, limited and failed volume, used in Overview, incidents and the landing page.
 
 - [x] `frontend/PRODUCT.md` and `frontend/DESIGN.md`. Nobody was interviewed, and assumptions are marked as such
-- [x] **Overview:** a health statement that says when there is too little traffic to judge, one traffic chart with anomaly markers, and changes against the previous period
+- [x] **Overview:** a health statement that says when there is too little traffic to judge, one traffic chart with incident markers, and changes against the previous period
 - [x] **Requests:** filters, cursor pagination, a detail panel and shareable URLs
-- [ ] **Anomalies:** incident timeline with plain-language cause, baseline against observed, affected requests, and model details collapsed. The API is there, the screens are not
-- [x] **Also:** the Activity page, command palette, open-anomaly count in the navigation, and setup checklist
+- [x] **Anomalies:** an incident list and a page for each, with a plain-language cause, usual against observed, a timeline, affected requests and what to do next. Requests flagged one by one, with the model's details, are collapsed below. Building it showed that `GET /incidents/:id/requests` failed with a 500 for nearly every latency incident, because the threshold had a fraction. Fixed, with a test
+- [x] **Also:** the Activity page, command palette, active-incident count in the navigation, and setup checklist
 - [x] **Motion:** only for state changes, with a real reduced-motion alternative
-- [ ] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`
+- [x] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`
 
 | Criterion | Result |
 | --- | --- |
@@ -174,7 +174,7 @@ The thresholds behind the health statement are reasoned choices, not measured.
 - [x] The Release workflow builds, scans and publishes all three images by digest with SBOM and provenance, after every test job. Its Deploy job is off until a host is chosen
 - [x] Production compose reference with a TLS proxy, mounted secrets and resource limits, in `ops/production/`
 - [x] Runtime API URL for the dashboard
-- [~] Alert rules for a gateway that is down, error rate, fail-open, webhook backlog and dropped telemetry, each with a runbook entry. Consumer lag now has a metric, and no alert yet
+- [~] Nine alert rules, each with a runbook entry. Five watch the gateway: down, error rate, fail-open, webhook backlog and dropped telemetry. Four watch the consumer: down, disconnected from Kafka, behind, and unable to deliver alerts. Writing them showed that `kafka_connected` never returned to 0, which is fixed. **Nobody is notified yet**, because there is no Alertmanager, and a consumer whose loop hangs completely is not noticed
 - [x] Runbook: deploy, upgrade, roll back, rotate secrets, back up and restore
 - [x] Backend tests are type-checked and linted, and there are tests for several instances, hung Redis, aborts and key floods
 - [~] `SECURITY.md`, README and OpenAPI are up to date. **`SECURITY.md` still needs a contact address.** The committed benchmarks, screenshots and `CLAUDE.md` are not refreshed yet
@@ -183,7 +183,7 @@ The thresholds behind the health statement are reasoned choices, not measured.
 | --- | --- |
 | A clean machine reaches a working TLS deployment using only the docs | Not met: done on the development machine, with a local certificate authority |
 | Rollback and restore carried out and timed | Met: 13 s and 41 s, on that machine with 620 MB of data |
-| Each alert triggered once on purpose | Met for the five that exist |
+| Each alert triggered once on purpose | Met for all nine |
 
 ## Combining phases 2 to 5
 
