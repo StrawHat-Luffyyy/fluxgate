@@ -13,7 +13,7 @@ services:
 
   rehearsal-upstream:
     # Not the gateway's image, so that an upgrade or rollback leaves it running.
-    image: node:22-alpine
+    image: node:26-alpine
     command: ["node", "/upstream.mjs"]
     volumes:
       - ./rehearsal-upstream.mjs:/upstream.mjs:ro
