@@ -221,7 +221,7 @@ services:
 
   prometheus:
     <<: *service
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:v3.17.0
     read_only: true
     command:
       - --config.file=/etc/prometheus/prometheus.yml
