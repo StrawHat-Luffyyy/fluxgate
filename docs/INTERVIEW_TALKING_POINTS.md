@@ -37,8 +37,8 @@ For each component: the problem, the design choice, the trade-off, and how it fa
 ## Analytics
 
 - **Problem:** the old overview returned generated numbers.
-- **Choice:** real aggregates over raw `request_logs` with `percentile_cont`, on a small separate connection pool, cached for 10 seconds.
-- **Trade-off:** simplest honest option, but it scans raw rows. The answer at scale is rollups or a columnar store.
+- **Choice:** real aggregates from `request_logs`, on a small separate connection pool, cached for 10 seconds. The last hour reads raw rows, and longer ranges read hourly totals kept by a trigger in the same transaction.
+- **Trade-off:** percentiles over 24 hours and 7 days are within about 3% rather than exact, and every insert pays for the trigger. At much larger scale the answer is a columnar store.
 - **Failure:** the separate pool stops a heavy dashboard from starving auth of connections.
 
 ## Anomaly detection
@@ -81,6 +81,6 @@ For each component: the problem, the design choice, the trade-off, and how it fa
 ## Questions to expect
 
 - **"Why not fail closed?"** See the rate limiter. Know the counter-argument: an expensive upstream may prefer rejection, which could be a per-tenant setting.
-- **"How would you scale this?"** More gateway processes, since state is in Redis and Postgres. Partition the Kafka topic and run more consumers. Batch consumer commits. Roll up analytics.
-- **"What would you do next?"** Per-tenant model training on real traffic, alert throttling, and a load test with several instances.
+- **"How would you scale this?"** More gateway processes, since state is in Redis and Postgres. Partition the Kafka topic and run more consumers. Move analytics to a columnar store.
+- **"What would you do next?"** Check detection against real traffic, and a load test with several instances.
 - **"Did you write this yourself?"** Answer honestly. It was built with heavy AI assistance, so be sure you can explain each section here without notes.

@@ -21,7 +21,7 @@ pnpm demo
 
 `pnpm demo:down` stops it, and `pnpm demo:reset` recreates the demo tenant. The credentials and secrets are public and only for this demo, so all ports bind to loopback.
 
-**What is real in the demo:** the seed creates a tenant and seven days of synthetic `request_logs`, so that charts have a history. A traffic generator then sends real requests through the real gateway, including an oversized response every five minutes. Every anomaly and webhook delivery you see came through the full pipeline.
+**What is real in the demo:** the seed creates a tenant and seven days of synthetic `request_logs`, so that charts have a history. A traffic generator then sends real requests through the real gateway, including an oversized response on each route, the first after about a minute. Every incident and webhook delivery you see came through the full pipeline.
 
 ## Architecture
 
@@ -48,7 +48,7 @@ flowchart LR
     Kafka --> Consumer[AI consumer]
     Consumer -->|HMAC signed| Internal
     Consumer -->|bad messages| DLQ[[DLQ topic]]
-    Internal -->|anomaly + outbox, one transaction| PG
+    Internal -->|incident + outbox, one transaction| PG
     Internal --> Queue[BullMQ]
     Queue --> Worker
     Worker -->|signed webhook| Receiver[Tenant receiver]
@@ -58,26 +58,26 @@ flowchart LR
 
 ### What happens to a request
 
-1. **Auth** hashes the bearer key and looks it up, trusting a cached answer from Redis for 60 seconds. With no database and no fresh cache it answers 503: it fails closed. Unknown keys are cached too, and an address that keeps trying them gets a 429, so guessing does not reach the database.
+1. **Auth** hashes the bearer key and looks it up, using an answer from Postgres for 4 seconds before asking again. While Postgres is down, one from the last 60 seconds still counts. With neither it answers 503: it fails closed. Unknown keys are cached too, and an address that keeps trying them gets a 429, so guessing does not reach the database.
 2. **Telemetry** wraps everything after auth, so 429s and upstream failures are recorded too. It emits after the response body finishes, and never awaits I/O.
 3. **Rate limit** runs a Lua script in Redis with one bucket per tenant, using Redis time so gateway clocks do not matter. The tenant's algorithm and limits come from Postgres, cached in process and in Redis. A Redis error lets the request through, with `X-RateLimit-Fallback: fail-open`.
-4. **Proxy** resolves the first path segment to the tenant's route. The target goes through `guardedFetch`, which checks addresses at connection time, so DNS rebinding does not get past it, and never follows redirects. The API key and session cookie are not forwarded.
+4. **Proxy** resolves the first path segment to the tenant's route. The target goes through a guard that checks addresses at connection time, so DNS rebinding does not get past it, and never follows redirects. The API key and session cookie are not forwarded.
 
-Afterwards, the consumer scores the request from Kafka. If it is anomalous, it POSTs an HMAC-signed alert. The gateway stores the anomaly and its webhook deliveries in one transaction and sends signed webhooks with retries.
+Afterwards, the consumer reads the request from Kafka and compares its route with that route's own last hour. If something is wrong, it POSTs an HMAC-signed alert. The gateway opens an incident, or adds to the open one, and stores it with its webhook deliveries in one transaction.
 
 One request ID and trace ID follow this whole path through the logs of every process. `tests/e2e/pipeline.e2e.test.ts` asserts it.
 
 ## Features
 
 - **Tenancy:** signup creates a tenant. Admins invite others by single-use link, and each person sets their own password. Admins and viewers have enforced roles. Tests in `tests/integration/tenant-isolation.test.ts` prove that cross-tenant access fails.
-- **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once.
+- **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once. Through the API, a rotated key can keep working for a grace period, a key can have a rate limit of its own, and each shows when it was last used.
 - **Rate limiting:** token bucket, leaky bucket or sliding window, chosen per tenant.
 - **Analytics:** traffic, p50/p95/p99 latency, error rate, rate-limit hits, top routes and top consumers, from real request logs.
-- **Anomaly detection:** Isolation Forest with SHAP attribution, plus a range guard, with triage status in the dashboard.
+- **Incident detection:** error rate, failed logins, latency and volume per route, plus single outliers. Alerts are grouped into incidents that resolve by themselves. The dashboard shows flagged requests; its incident screens are not built yet, so use `GET /incidents`.
 - **Webhooks:** per-tenant endpoints with HMAC signatures, encrypted secrets that rotate without downtime, retries, a dead state, manual retry and a delivery log.
-- **Account security:** sessions that can be listed and ended at once, password change and admin-issued reset links, login throttles per address and per account, and an audit log of every change, at `GET /audit`.
+- **Account security:** sessions that can be listed and ended at once, password change and admin-issued reset links, login throttles per address and per account, and an audit log of every change, on the Activity page and at `GET /audit`.
 - **Operations:** liveness and readiness endpoints, graceful shutdown, structured logs with trace IDs, Prometheus metrics, a provisioned Grafana dashboard, and non-root images with healthchecks.
-- **Dashboard:** every feature above, with light and dark themes, and role-aware actions.
+- **Dashboard:** a health statement, a request explorer with shareable filters, a command palette and a setup checklist, with light and dark themes and role-aware actions.
 
 | | |
 | --- | --- |
@@ -117,18 +117,17 @@ The reasoning is in `docs/adr/`.
 
 - **The rate limiter fails open, and auth fails closed** ([ADR 0001](docs/adr/0001-rate-limiter-fails-open.md)). A Redis outage should not take every tenant offline, but an unverified key must never reach an upstream. The cost is no rate limiting during an outage, so it has its own metric.
 - **Telemetry is fire-and-forget** ([ADR 0002](docs/adr/0002-telemetry-never-blocks-traffic.md)). Two bounded buffers mean a Kafka or Postgres outage cannot block the telemetry step or affect the other sink. Postgres is still needed for auth and route lookups on a cache miss. The cost is that records can be lost, and a counter says how many. It is the wrong design for billing.
-- **Isolation Forest, on synthetic data** ([ADR 0003](docs/adr/0003-isolation-forest-with-range-guard.md)). It needs no labels, and SHAP lets an alert explain itself. A range guard catches extreme values the forest misses. The cost is that its accuracy on real traffic is unknown.
+- **Window detectors per route, with an Isolation Forest in support** ([ADR 0005](docs/adr/0005-incidents-from-window-detectors.md)). Each route is compared with its own last hour, and alerts are grouped into incidents with one webhook at the start and one at the end. The cost is a delay of three to five minutes, and the accuracy on real traffic is unknown.
 - **Transactional outbox for webhooks** ([ADR 0004](docs/adr/0004-webhooks-use-a-transactional-outbox.md)). A crash cannot lose a webhook, and unique `(tenant_id, request_id)` makes Kafka redelivery harmless. Tenants still see at-least-once delivery.
 
 ## Known limitations
 
-- **The model has never seen real traffic.** Latencies of about 2 to 14 seconds are flagged by neither detector, and it scores single requests, so it misses attacks visible only in aggregate. See `ai-service/README.md`.
-- **The consumer is slower than the gateway.** It commits synchronously per message, and handled about 130 messages/s in one informal reading while draining a backlog in the demo stack. Sustained peak traffic builds Kafka lag rather than losing data.
+- **Detection has never seen real traffic.** On synthetic held-out incidents it finds 95.5%, but only 82.5% of error spikes, because it misses rises on routes that often fail anyway. See `ai-service/README.md`.
+- **The consumer keeps its windows in memory** and reads up to three hours again after a restart. It handled 27,000 to 42,000 messages/s in a local benchmark on a loaded machine.
 - **One gateway process uses one core.** See the benchmarks. Several instances share state through Redis, but this repository has not load tested that setup.
-- **Analytics query raw rows,** which will slow down as volume grows. Rollups would be needed at high volume.
-- **No per-tenant alert throttling,** so a tenant whose traffic is all anomalous gets one webhook per request.
+- **24h and 7d latency percentiles are approximate,** within about 3%, because they come from hourly totals. Counts, error rates and averages are exact.
+- **Webhooks to one endpoint go out two at a time,** so that a slow receiver cannot delay other tenants. A large burst to one endpoint therefore takes longer: 300 deliveries to a receiver that needs 50 ms took 11 seconds.
 - **Signup reveals whether an email exists,** through a 409.
-- **The audit log has no dashboard screen yet.** It is planned for Phase 4 of the [plan](docs/IMPROVEMENT_PLAN.md).
 - **API error bodies are not uniform yet:** middleware and services differ slightly. The OpenAPI spec documents both shapes.
 - **Browser preflight requests to `/gateway` get a 401,** so calling the gateway directly from a browser does not work.
 - **Dashboard and API must share a site,** because the session cookie is `SameSite=strict`. The gateway sends no email, so an admin passes on invite and reset links. An only admin who forgets their password needs someone with database access.
@@ -162,15 +161,23 @@ The gateway validates these at startup (`src/config/env.ts`). If `NODE_ENV` is u
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and inbound `traceparent`. Set only behind a proxy you run |
 | `ALLOW_PRIVATE_TARGETS` | `false` | Turns off SSRF protection. Refused in production unless `FLUXGATE_DEMO_MODE=true` |
 | `UPSTREAM_TIMEOUT_MS` | `30000` | Upstream timeout |
+| `MAX_CONCURRENT_REQUESTS_PER_TENANT` | `512` | Requests in progress for one tenant, in each gateway process. Any more get 429 `CONCURRENCY_LIMIT` |
+| `CLIENT_STALL_TIMEOUT_MS` | `60000` | How long a client may leave a response unread |
+| `KEEP_ALIVE_TIMEOUT_MS` | `65000` | Keep above the idle timeout of a load balancer in front |
+| `CACHE_INVALIDATION_CHANNEL` | from the Redis database number | Set only if gateways share a Redis server without sharing a database |
 | `WEBHOOK_MAX_ATTEMPTS` | `6` | Attempts before a delivery is `dead` |
 | `WEBHOOK_BACKOFF_MS` | `2000` | Base of the exponential backoff |
 | `WEBHOOK_TIMEOUT_MS` | `5000` | Per-attempt timeout |
+| `WEBHOOK_ENDPOINT_CONCURRENCY` | `2` | Deliveries sent at once to one endpoint, across all gateways |
+| `WEBHOOK_TENANT_CONCURRENCY` | `5` | Deliveries sent at once for one tenant, across all gateways |
 | `OTEL_ENABLED`, `OTLP_ENDPOINT` | `false`, local | OpenTelemetry trace export |
 | `SENTRY_DSN` | none | Sentry |
 
-The dashboard reads `NEXT_PUBLIC_API_URL` at build time. The consumer's settings are in `ai-service/settings.py` and `ai-service/README.md`.
+The dashboard reads `PUBLIC_API_URL` when it starts, and falls back to the `NEXT_PUBLIC_API_URL` it was built with. The consumer's settings are in `ai-service/settings.py` and `ai-service/README.md`.
 
 ### Rotating secrets
+
+**An API key,** without downtime: `POST /keys/{id}/rotate` with `{"gracePeriodMinutes": 60}`. Both keys work until then.
 
 **The encryption key.** Nothing stops working at any step.
 
@@ -191,6 +198,8 @@ pnpm --filter frontend dev --port 3001
 ```
 
 `.env.example` lists every setting.
+
+To deploy, see [`docs/Runbook.md`](docs/Runbook.md). To report a security problem, see [`SECURITY.md`](SECURITY.md).
 
 ## Testing
 
