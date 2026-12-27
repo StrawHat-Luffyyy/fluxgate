@@ -3,7 +3,7 @@
 #
 # Set PUBLIC_API_URL, the gateway's address as browsers see it, when running the image.
 
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -17,7 +17,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_OUTPUT_STANDALONE=true
 RUN pnpm --filter frontend build
 
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 # Nothing here runs npm, and its bundled packages are most of what a vulnerability scan
 # would find. The upgrade brings in fixes that are newer than the base image.
 RUN apk upgrade --no-cache && apk add --no-cache dumb-init \
