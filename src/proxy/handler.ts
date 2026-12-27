@@ -1,24 +1,33 @@
+import type { IncomingHttpHeaders } from "node:http";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Context } from "hono";
-import { and, eq } from "drizzle-orm";
 import { context as otelContext, propagation, trace } from "@opentelemetry/api";
 import { currentTraceHeaders } from "../lib/requestContext.js";
-import { errors as undiciErrors } from "undici";
+import { errors as undiciErrors, type Dispatcher } from "undici";
+import { env } from "../config/env.js";
 import type { Env } from "../middleware/auth.js";
-import { db } from "../db/index.js";
-import { gatewayRoutes } from "../db/schema.js";
-import { cacheGet, cacheSet } from "../redis/cache.js";
 import { AppError } from "../lib/AppError.js";
-import { BlockedTargetError, guardedFetch } from "../lib/ssrf.js";
+import { BlockedTargetError, guardedRequest } from "../lib/ssrf.js";
 import { clientIpOf } from "../lib/clientIp.js";
 import { SESSION_COOKIE_NAMES } from "../middleware/dashBoardAuth.js";
+import { concurrencyRejections, upstreamLatencyHistogram } from "../monitoring/metrics.js";
 import { captureException } from "../monitoring/sentry.js";
+import { takeSlot } from "./concurrency.js";
 import { countingStream } from "./countingStream.js";
 import { buildUpstreamUrl, remainingPathOf, routePrefixOf } from "./path.js";
+import { relayBody } from "./relayBody.js";
+import { resolveTarget } from "./target.js";
 
-const ROUTE_CACHE_TTL_SECONDS = 300;
 const CLIENT_CLOSED_REQUEST = 499;
-export const routeCacheKey = (tenantId: string, pathPrefix: string) =>
-  `fluxgate:route:${tenantId}:${pathPrefix}`;
+
+// These address the connection or echo the request, credentials included.
+const REFUSED_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
+const NO_REQUEST_BODY = new Set(["GET", "HEAD"]);
+const NO_RESPONSE_BODY = new Set([204, 205, 304]);
+
+// A body up to this size is sent in one piece, which costs far less than a stream.
+const MAX_BUFFERED_BYTES = 64 * 1024;
 
 // Hop-by-hop headers apply to one connection only (RFC 9110 section 7.6.1).
 const HOP_BY_HOP = [
@@ -34,9 +43,10 @@ const HOP_BY_HOP = [
 ];
 
 /** A sender can name further headers that apply to its connection only. */
-const dropHopByHop = (headers: Headers) => {
+const dropHopByHop = (headers: Headers, keep: string[] = []) => {
   const nominated = (headers.get("connection") ?? "").split(",").map((name) => name.trim());
   for (const name of [...HOP_BY_HOP, ...nominated]) {
+    if (keep.includes(name.toLowerCase())) continue;
     // Anything that is not a token would make delete() throw.
     if (/^[\w!#$%&'*+.^`|~-]+$/.test(name)) headers.delete(name);
   }
@@ -49,35 +59,6 @@ const dropHopByHop = (headers: Headers) => {
 const isSessionCookie = (cookie: string) => {
   const name = cookie.replace(/^[\s=]+/, "").split(/[=;]/, 1)[0].trim();
   return SESSION_COOKIE_NAMES.includes(name);
-};
-
-const resolveTarget = async (tenantId: string, pathPrefix: string): Promise<string | null> => {
-  const cacheKey = routeCacheKey(tenantId, pathPrefix);
-  const cached = await cacheGet(cacheKey);
-  if (cached) return cached;
-
-  let route;
-  try {
-    [route] = await db
-      .select({ targetUrl: gatewayRoutes.targetUrl })
-      .from(gatewayRoutes)
-      .where(
-        and(
-          eq(gatewayRoutes.tenantId, tenantId),
-          eq(gatewayRoutes.pathPrefix, pathPrefix),
-        ),
-      )
-      .limit(1);
-  } catch (err) {
-    // Our own outage. Reported as a 502 it would send the tenant to debug an upstream
-    // that was never called.
-    captureException(err, { tenantId, pathPrefix });
-    throw AppError.serviceUnavailable("Routing is temporarily unavailable", "ROUTING_UNAVAILABLE");
-  }
-  if (!route) return null;
-
-  await cacheSet(cacheKey, route.targetUrl, ROUTE_CACHE_TTL_SECONDS);
-  return route.targetUrl;
 };
 
 const buildUpstreamHeaders = (c: Context<Env>, tenantId: string): Headers => {
@@ -125,17 +106,16 @@ const buildUpstreamHeaders = (c: Context<Env>, tenantId: string): Headers => {
   return headers;
 };
 
-const buildResponseHeaders = (upstream: Headers): Headers => {
-  const headers = new Headers(upstream);
-  // fetch has already decompressed the body, so these would describe the wrong bytes. The
-  // rest of a body longer than its Content-Length is read as the next response on that
-  // connection, so this comes first: an upstream could name Content-Encoding in Connection
-  // and have it dropped below before it was seen here.
-  if (headers.has("content-encoding")) {
-    headers.delete("content-encoding");
-    headers.delete("content-length");
+const buildResponseHeaders = (upstream: IncomingHttpHeaders, status: number): Headers => {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(upstream)) {
+    for (const item of [value ?? []].flat()) headers.append(name, item);
   }
-  dropHopByHop(headers);
+  // These have no body, so a client that believed this would take what comes next for it.
+  if (status === 204 || status === 205) headers.delete("content-length");
+  // The body is passed on as it is, and undici holds it to its length, so these stay true.
+  // An upstream cannot withdraw them.
+  dropHopByHop(headers, ["content-encoding", "content-length"]);
   // The dashboard API is on this origin too, so an upstream must not be able to replace
   // or clear its session, or decide how browsers may reach this host.
   const cookies = headers.getSetCookie();
@@ -150,18 +130,56 @@ const buildResponseHeaders = (upstream: Headers): Headers => {
   return headers;
 };
 
-const isTimeout = (err: unknown): boolean => {
-  const cause = (err as { cause?: unknown }).cause;
-  return (
-    cause instanceof undiciErrors.HeadersTimeoutError ||
-    cause instanceof undiciErrors.BodyTimeoutError ||
-    cause instanceof undiciErrors.ConnectTimeoutError
-  );
+const isTimeout = (err: unknown): boolean =>
+  err instanceof undiciErrors.HeadersTimeoutError ||
+  err instanceof undiciErrors.BodyTimeoutError ||
+  err instanceof undiciErrors.ConnectTimeoutError;
+
+/** Measures the wait for one upstream. The rest of the request's time is the gateway's own. */
+const upstreamTimer = (c: Context<Env>) => {
+  const startedAt = performance.now();
+  return (outcome: string) => {
+    const seconds = (performance.now() - startedAt) / 1_000;
+    upstreamLatencyHistogram.observe({ outcome }, seconds);
+    c.set("upstreamSeconds", seconds);
+  };
 };
 
-const isBlocked = (err: unknown): boolean =>
-  err instanceof BlockedTargetError ||
-  (err as { cause?: unknown }).cause instanceof BlockedTargetError;
+type UpstreamResponse = Awaited<ReturnType<typeof guardedRequest>>;
+
+/** Turns an upstream's answer into ours. `release` is called once its body has been dealt with. */
+const respond = async (
+  c: Context<Env>,
+  upstream: UpstreamResponse,
+  release: () => void,
+): Promise<Response> => {
+  const { statusCode: status, body } = upstream;
+  const headers = buildResponseHeaders(upstream.headers, status);
+
+  if (c.req.method === "HEAD" || NO_RESPONSE_BODY.has(status)) {
+    void body.dump().catch(() => {}).finally(release);
+    c.set("responseBytes", 0);
+    return new Response(null, { status, headers });
+  }
+
+  if (Number(headers.get("content-length") ?? Infinity) <= MAX_BUFFERED_BYTES) {
+    const bytes = new Uint8Array(await body.arrayBuffer());
+    release();
+    c.set("responseBytes", bytes.byteLength);
+    return new Response(bytes, { status, headers });
+  }
+
+  let sent!: (bytes: number) => void;
+  c.set("responseBytes", new Promise<number>((resolve) => (sent = resolve)));
+  const stream = relayBody(body, {
+    stallTimeoutMs: env.CLIENT_STALL_TIMEOUT_MS,
+    onDone: (bytes) => {
+      release();
+      sent(bytes);
+    },
+  });
+  return new Response(stream, { status, headers });
+};
 
 export const proxyHandler = async (c: Context<Env>) => {
   const tenantId = c.get("tenantId");
@@ -169,6 +187,9 @@ export const proxyHandler = async (c: Context<Env>) => {
 
   return tracer.startActiveSpan("gateway.proxy_handler", async (span) => {
     let upstreamUrl: string | undefined;
+    let upstream: UpstreamResponse | undefined;
+    let release: (() => void) | undefined;
+    let upstreamDone: ((outcome: string) => void) | undefined;
 
     try {
       span.setAttribute("tenant.id", tenantId);
@@ -195,28 +216,51 @@ export const proxyHandler = async (c: Context<Env>) => {
       // Path only: query strings can carry tokens, and this goes to external tools.
       span.setAttribute("upstream.target_url", upstreamUrl.split("?")[0]);
 
-      const requestBody = c.req.raw.body;
-      const hasBody = c.req.method !== "GET" && c.req.method !== "HEAD" && requestBody !== null;
+      if (REFUSED_METHODS.has(c.req.method)) {
+        span.setAttribute("http.status_code", 405);
+        return c.json(
+          { error: "Method Not Allowed", message: `${c.req.method} requests are not proxied` },
+          405,
+        );
+      }
+
+      release = takeSlot(tenantId);
+      if (!release) {
+        span.setAttribute("http.status_code", 429);
+        concurrencyRejections.inc();
+        c.set("rateLimited", true);
+        return c.json(
+          {
+            error: "CONCURRENCY_LIMIT",
+            message: "Too many requests are waiting for this tenant's upstreams. Please retry later.",
+          },
+          429,
+          { "Retry-After": "1" },
+        );
+      }
+
+      const headers = buildUpstreamHeaders(c, tenantId);
+      const requestBody = NO_REQUEST_BODY.has(c.req.method) ? null : c.req.raw.body;
       // Set before the call, so timeouts and failures count as upstream requests:
       // those are exactly the requests that latency figures must not hide.
       c.set("upstreamCalled", true);
-      const upstream = await guardedFetch(upstreamUrl, {
-        method: c.req.method,
-        headers: Object.fromEntries(buildUpstreamHeaders(c, tenantId)),
-        body: hasBody
-          ? countingStream(requestBody, (bytes) => c.set("requestBytes", bytes))
-          : null,
+      upstreamDone = upstreamTimer(c);
+      upstream = await guardedRequest(upstreamUrl, {
+        method: c.req.method as Dispatcher.HttpMethod,
+        headers: Object.fromEntries(headers),
+        body:
+          requestBody &&
+          Readable.fromWeb(countingStream(requestBody, (bytes) => c.set("requestBytes", bytes)) as NodeReadableStream),
         signal: c.req.raw.signal,
-        ...(hasBody ? { duplex: "half" as const } : {}),
       });
-
-      span.setAttribute("http.status_code", upstream.status);
-
-      return new Response(upstream.body as ReadableStream | null, {
-        status: upstream.status,
-        headers: buildResponseHeaders(upstream.headers as unknown as Headers),
-      });
+      const response = await respond(c, upstream, release);
+      upstreamDone(`${Math.floor(upstream.statusCode / 100)}xx`);
+      span.setAttribute("http.status_code", upstream.statusCode);
+      return response;
     } catch (err) {
+      release?.();
+      // Nobody will read it, and nobody listens for the error that destroying it raises.
+      upstream?.body.on("error", () => {}).destroy();
       if (err instanceof AppError) throw err;
 
       // The client went away, which is nobody's failure: not a 5xx in the tenant's error
@@ -224,12 +268,13 @@ export const proxyHandler = async (c: Context<Env>) => {
       // is for telemetry, and 499 is what nginx logs for the same thing. Checked first
       // because the rejection is the abort reason, which can be any value at all.
       if (c.req.raw.signal.aborted) {
+        upstreamDone?.("client_closed");
         span.setAttribute("http.status_code", CLIENT_CLOSED_REQUEST);
         return new Response(null, { status: CLIENT_CLOSED_REQUEST });
       }
 
       span.recordException(err as Error);
-      if (isBlocked(err)) {
+      if (err instanceof BlockedTargetError) {
         c.set("upstreamCalled", false);
         return c.json(
           { error: "Bad Gateway", message: "Upstream target is not allowed" },
@@ -237,11 +282,13 @@ export const proxyHandler = async (c: Context<Env>) => {
         );
       }
       if (isTimeout(err)) {
+        upstreamDone?.("timeout");
         return c.json(
           { error: "Gateway Timeout", message: "Upstream service timed out" },
           504,
         );
       }
+      upstreamDone?.("error");
       captureException(err, { tenantId, path: c.req.path, upstream: upstreamUrl?.split("?")[0] });
       return c.json(
         { error: "Bad Gateway", message: "Upstream service unreachable" },

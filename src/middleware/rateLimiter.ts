@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from "hono";
+import { RedisUnavailableError } from "../redis/breaker.js";
 import { redis, type RateLimitResult } from "../redis/client.js";
 import { createChildLogger } from "../lib/logger.js";
 import { rateLimitFailOpen, rateLimitRejections } from "../monitoring/metrics.js";
@@ -54,15 +55,28 @@ export const rateLimiterMiddleware = (
     let result: RateLimitResult;
     let config: RateLimitConfig;
     try {
-      config = await resolveConfig(tenantId);
-      const key = `fluxgate:rl:${tenantId}:${config.strategy}`;
-      result = await evaluate(key, config);
+      const keyLimit = c.get("keyRateLimit");
+      // The key's own limit comes first, so that what it refuses does not use up what the
+      // tenant's other keys share.
+      const ofKey =
+        keyLimit && (await evaluate(`fluxgate:rl:key:${c.get("apiKeyId")}:${keyLimit.strategy}`, keyLimit));
+      if (ofKey && !ofKey[0]) {
+        [config, result] = [keyLimit, ofKey];
+      } else {
+        config = await resolveConfig(tenantId);
+        result = await evaluate(`fluxgate:rl:${tenantId}:${config.strategy}`, config);
+        // The client is told about the limit that it will reach first.
+        if (ofKey && result[0] && ofKey[1] < result[1]) [config, result] = [keyLimit, ofKey];
+      }
     } catch (err) {
       // Deliberate: a cache outage must not become a gateway outage.
-      log.error(
-        { err, tenantId, mode: "fail-open" },
-        "Rate limiter unavailable, failing open",
-      );
+      // An outage of Redis has been logged once, where it was noticed.
+      if (!(err instanceof RedisUnavailableError)) {
+        log.error(
+          { err, tenantId, mode: "fail-open" },
+          "Rate limiter unavailable, failing open",
+        );
+      }
       rateLimitFailOpen.inc();
       await next();
       // Set on the final response: c.header() before next() is lost when the

@@ -5,8 +5,7 @@ import { AppError } from "../lib/AppError.js";
 import { createChildLogger } from "../lib/logger.js";
 import { assertPublicUrl } from "../lib/ssrf.js";
 import { isUniqueViolation } from "../lib/validate.js";
-import { routeCacheKey } from "../proxy/handler.js";
-import { cacheDel } from "../redis/cache.js";
+import { routeCache, routeCacheId } from "../proxy/target.js";
 import { auditableOrigin, recordAudit, type Actor } from "./audit.service.js";
 
 const log = createChildLogger("admin-service");
@@ -36,7 +35,7 @@ export async function createGatewayRoute(actor: Actor, input: CreateRouteInput) 
       });
       return created;
     });
-    await cacheDel(routeCacheKey(tenantId, pathPrefix));
+    await routeCache.invalidate(routeCacheId(tenantId, pathPrefix));
     log.info({ tenantId, pathPrefix }, "Gateway route created");
     return route;
   } catch (err) {
@@ -82,9 +81,9 @@ export async function updateGatewayRoute(
       });
       return updated;
     });
-    await cacheDel(
-      routeCacheKey(tenantId, existing.pathPrefix),
-      routeCacheKey(tenantId, route.pathPrefix),
+    await routeCache.invalidate(
+      routeCacheId(tenantId, existing.pathPrefix),
+      routeCacheId(tenantId, route.pathPrefix),
     );
     return route;
   } catch (err) {
@@ -104,5 +103,5 @@ export async function deleteGatewayRoute(actor: Actor, routeId: string) {
     await recordAudit(tx, actor, "route.deleted", routeId, { pathPrefix: deleted.pathPrefix });
     return deleted;
   });
-  await cacheDel(routeCacheKey(tenantId, route.pathPrefix));
+  await routeCache.invalidate(routeCacheId(tenantId, route.pathPrefix));
 }

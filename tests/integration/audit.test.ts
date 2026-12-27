@@ -74,6 +74,10 @@ const MUTATIONS: Record<string, { action: string; step: () => Promise<Step> }> =
   },
   "POST /keys": { action: "key.created", step: async () => ["/keys", { name: "x" }] },
   "POST /keys/:id/rotate": { action: "key.rotated", step: async () => [`/keys/${await createKey()}/rotate`] },
+  "PATCH /keys/:id": {
+    action: "key.updated",
+    step: async () => [`/keys/${await createKey()}`, { rateLimit: null }],
+  },
   "DELETE /keys/:id": { action: "key.revoked", step: async () => [`/keys/${await createKey()}`] },
   "POST /team/invites": {
     action: "member.invited",

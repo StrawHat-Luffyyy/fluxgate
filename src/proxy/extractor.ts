@@ -11,9 +11,13 @@ export interface RequestFeatures {
   routePrefix: string;
   clientIp: string;
   requestByteSize: number;
+  /** As sent to the client, so still compressed if the upstream compressed it. */
   responseByteSize: number;
   statusCode: number;
-  /** Time until upstream response headers: excludes the client's download speed. */
+  /**
+   * Time until the response could be sent: the upstream's headers, and also its body if that
+   * is small. Excludes the client's download speed.
+   */
   latencyMs: number;
   rateLimited: boolean;
   /** False when the gateway answered itself (404, 429, 502): nothing to score. */

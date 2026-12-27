@@ -15,12 +15,12 @@ Each gateway request produces a record used for analytics and for anomaly detect
 
 When a buffer is full, the oldest record is dropped and counted in `fluxgate_telemetry_dropped_total{sink}`.
 
-Analytics live in Postgres, not in a separate columnar store, and are queried with `percentile_cont` over raw rows on their own small connection pool. That was the simplest option that gives real percentiles, and a retention job bounds the table.
+Analytics live in Postgres, not in a separate columnar store, and are queried on their own small connection pool. The last hour reads raw rows. Longer ranges read hourly totals, which a trigger on `request_logs` keeps in the same transaction as the rows. A retention job bounds all of these tables.
 
 ## Consequences
 
 - A Kafka or Postgres outage cannot block the telemetry step or affect the other sink. Postgres is still needed for auth and route lookups on a cache miss.
 - Telemetry is at-most-once from the gateway's point of view. A crash loses what is in the buffers, and a long outage drops records. Analytics are therefore approximate during incidents, and the drop counter says by how much.
 - This is the wrong design for billing or audit logs, which would need a durable write before responding.
-- Raw-row percentiles get slower as a tenant's data grows. The dashboard query is cached for 10 seconds and is isolated from the request path by its pool, but high volumes would need rollups or a columnar store.
-- The consumer runs behind the gateway under sustained load, because it commits per message. This builds Kafka lag rather than losing data.
+- Percentiles over 24 hours and 7 days are approximate, within about 3%, because the hourly totals group latencies. Counts, error rates and averages are exact. Every insert into `request_logs` pays for the trigger.
+- A consumer that falls behind builds Kafka lag rather than losing data. It reads and commits in batches.

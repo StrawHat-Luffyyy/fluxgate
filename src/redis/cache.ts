@@ -22,13 +22,3 @@ export const cacheSet = async (key: string, value: string, ttlSeconds: number) =
     log.debug({ err, key }, "Cache write failed");
   }
 };
-
-export const cacheDel = async (...keys: string[]) => {
-  try {
-    await redis.del(...keys);
-  } catch (err) {
-    // A failed invalidation leaves a stale entry until its TTL expires. All TTLs
-    // are short for this reason, and the failure is worth a warning.
-    log.warn({ err, keys }, "Cache invalidation failed");
-  }
-};

@@ -8,12 +8,22 @@ import {
   listKeys,
   revokeApiKey,
   rotateApiKey,
+  updateApiKey,
 } from "../services/keys.service.js";
+import { rateLimitSchema } from "./admin.js";
 
 const createKeySchema = z.object({
   name: z.string().trim().min(1).max(80).default("Default"),
   expiresInDays: z.number().int().min(1).max(3650).optional(),
+  rateLimit: rateLimitSchema.nullish(),
 });
+
+// At most a week: until then a key that may have leaked still works.
+const rotateKeySchema = z.object({
+  gracePeriodMinutes: z.number().int().min(0).max(7 * 24 * 60).default(0),
+});
+
+const updateKeySchema = z.object({ rateLimit: rateLimitSchema.nullable() });
 
 export const keysRouter = new Hono<DashboardEnv>();
 
@@ -38,10 +48,10 @@ keysRouter.post("/", requiredRole("admin"), async (c) => {
 });
 
 keysRouter.post("/:id/rotate", requiredRole("admin"), async (c) => {
-  const { key, rawKey } = await rotateApiKey(
-    c.get("actor"),
-    parseId(c.req.param("id"), "API key"),
-  );
+  const keyId = parseId(c.req.param("id"), "API key");
+  // The body is optional. Without one the old key stops working at once.
+  const input = (await c.req.text()) ? await parseBody(c, rotateKeySchema) : undefined;
+  const { key, rawKey } = await rotateApiKey(c.get("actor"), keyId, input?.gracePeriodMinutes);
   return c.json(
     {
       key,
@@ -50,6 +60,12 @@ keysRouter.post("/:id/rotate", requiredRole("admin"), async (c) => {
     },
     201,
   );
+});
+
+keysRouter.patch("/:id", requiredRole("admin"), async (c) => {
+  const keyId = parseId(c.req.param("id"), "API key");
+  const { rateLimit } = await parseBody(c, updateKeySchema);
+  return c.json({ key: await updateApiKey(c.get("actor"), keyId, rateLimit) });
 });
 
 keysRouter.delete("/:id", requiredRole("admin"), async (c) => {

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -7,11 +8,13 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { RateLimitConfig } from "../middleware/rateLimiter.js";
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -34,6 +37,12 @@ export const apiKeys = pgTable("api_keys", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  // Behind by up to a minute, see keyUsage.service.ts.
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  // A limit for this key alone, on top of the tenant's.
+  rateLimit: jsonb("rate_limit").$type<RateLimitConfig>(),
+  // The key that this one was rotated to. It may still work until expires_at.
+  replacedBy: uuid("replaced_by"),
 }, (table) => [index("api_keys_tenant_idx").on(table.tenantId)]);
 
 export const gatewayRoutes = pgTable(
@@ -183,13 +192,23 @@ export const webhookDeliveries = pgTable(
     attempts: integer("attempts").notNull().default(0),
     lastStatusCode: integer("last_status_code"),
     lastError: text("last_error"),
+    // When a pending row is due. The queue does the timing; the sweeper uses this to find
+    // rows that the queue has lost, which are the ones well past it.
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },
   (table) => [
     index("webhook_deliveries_tenant_created_idx").on(table.tenantId, table.createdAt),
-    index("webhook_deliveries_status_updated_idx").on(table.status, table.updatedAt),
+    // Partial, so they stay as small as the backlog: for the sweeper, and for the age of
+    // the oldest pending delivery.
+    index("webhook_deliveries_pending_due_idx")
+      .on(table.nextAttemptAt)
+      .where(sql`${table.status} = 'pending'`),
+    index("webhook_deliveries_pending_created_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'pending'`),
     // Without it, deleting an endpoint scans the whole table to cascade.
     index("webhook_deliveries_endpoint_idx").on(table.endpointId),
     // For retention, which deletes by age across tenants.
@@ -215,7 +234,7 @@ export const rateLimitConfigs = pgTable("rate_limit_configs", {
 });
 
 // One row per authenticated gateway request. Kept for RETENTION_DAYS, see
-// telemetry/requestLogWriter.ts.
+// telemetry/retention.ts.
 export const requestLogs = pgTable(
   "request_logs",
   {
@@ -238,6 +257,46 @@ export const requestLogs = pgTable(
   (table) => [
     index("request_logs_tenant_created_idx").on(table.tenantId, table.createdAt),
     index("request_logs_created_idx").on(table.createdAt),
+  ],
+);
+
+// Hourly totals of request_logs, for charts longer than an hour. A trigger on request_logs
+// adds to both tables in the transaction that inserts the rows, so they always agree. The
+// trigger is only in the migration: Drizzle does not know about it, and `db:push` leaves it out.
+export const requestRollups = pgTable(
+  "request_rollups",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    routePrefix: text("route_prefix").notNull(),
+    // Within 2.5% of the real latency, then rounded to a whole number. This keeps an hour to
+    // a few hundred rows per route, and still allows percentiles over any set of rows. -1 if
+    // no upstream was called.
+    latencyMs: integer("latency_ms").notNull(),
+    requests: integer("requests").notNull(),
+    errors: integer("errors").notNull(),
+    rateLimited: integer("rate_limited").notNull(),
+    // Exact, for the average.
+    latencySum: bigint("latency_sum", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.hour, table.routePrefix, table.latencyMs] }),
+    index("request_rollups_hour_idx").on(table.hour),
+  ],
+);
+
+export const requestKeyRollups = pgTable(
+  "request_key_rollups",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    apiKeyId: uuid("api_key_id").notNull(),
+    requests: integer("requests").notNull(),
+    rateLimited: integer("rate_limited").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.hour, table.apiKeyId] }),
+    index("request_key_rollups_hour_idx").on(table.hour),
   ],
 );
 

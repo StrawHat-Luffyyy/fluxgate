@@ -1,12 +1,11 @@
 import { and, eq, sql } from "drizzle-orm";
 import { sign } from "hono/jwt";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import { env } from "../../src/config/env.js";
 import { db } from "../../src/db/index.js";
 import { accountLinks, sessions, users } from "../../src/db/schema.js";
-import { apiKeyCacheKey } from "../../src/middleware/auth.js";
-import { redis } from "../../src/redis/client.js";
+import { clearLookupCaches } from "../../src/redis/lookupCache.js";
 import { hashPassword } from "../../src/services/auth.service.js";
 import { hashKey } from "../../src/utils/crypto.js";
 import {
@@ -262,6 +261,10 @@ describe("API key attempts", () => {
       { headers: { Authorization: `Bearer ${key}` } },
       { incoming: { socket: { remoteAddress: ip } } },
     );
+  const jumpAhead = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const statuses = async (calls: (Response | Promise<Response>)[]) => {
     const counts: Record<number, number> = {};
     for (const res of await Promise.all(calls)) counts[res.status] = (counts[res.status] ?? 0) + 1;
@@ -293,9 +296,9 @@ describe("API key attempts", () => {
     expect((await call(rawKey)).status).toBe(404); // Authenticated: only the route is missing.
     await statuses(Array.from({ length: 150 }, (_, i) => call(`fg_live_${i}`)));
 
-    // Due for its next check against the database, a minute later.
-    const entry = JSON.parse((await redis.get(apiKeyCacheKey(hashKey(rawKey))))!);
-    await redis.set(apiKeyCacheKey(hashKey(rawKey)), JSON.stringify({ ...entry, checkedAt: Date.now() - 61_000 }));
+    // Due for its next check against the database, on an instance that has not seen it.
+    clearLookupCaches();
+    jumpAhead(61_000);
     expect((await call(rawKey)).status).toBe(404);
   });
 
@@ -308,16 +311,14 @@ describe("API key attempts", () => {
     expect(await statuses(Array.from({ length: 300 }, () => call(rawKey)))).toEqual({ 404: 300 });
   });
 
-  it("checks a remembered key against the database again after a minute", async () => {
+  it("checks a remembered key against the database again within 5 seconds", async () => {
     const admin = await createTenant();
     const { id, rawKey } = await createApiKey(admin);
     await call(rawKey);
     // Revoked by an instance that could not reach Redis to clear the entry.
     await db.execute(sql`update api_keys set revoked_at = now() where id = ${id}`);
     expect((await call(rawKey)).status).toBe(404);
-    const cacheKey = apiKeyCacheKey(hashKey(rawKey));
-    const entry = JSON.parse((await redis.get(cacheKey))!);
-    await redis.set(cacheKey, JSON.stringify({ ...entry, checkedAt: Date.now() - 61_000 }));
+    jumpAhead(4_500);
     expect((await call(rawKey)).status).toBe(401);
   });
 });

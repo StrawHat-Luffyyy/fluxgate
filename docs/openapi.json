@@ -869,7 +869,7 @@
         ],
         "operationId": "rotateKey",
         "summary": "Rotate an API key",
-        "description": "Minimum role: admin. Atomically revokes the key and creates a replacement with the same name and expiry. The new raw key is returned once only. Responds 201 because a new key is created.",
+        "description": "Minimum role: admin. Creates a replacement with the same name, expiry and rate limit. The old key stops working at once, or keeps working for the grace period asked for (never beyond its own expiry); its replacedBy then names the new key, and it can still be revoked. 404 if the key is missing, revoked, expired or already replaced. The new raw key is returned once only. Responds 201 because a new key is created.",
         "security": [
           {
             "sessionCookie": []
@@ -888,6 +888,25 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "gracePeriodMinutes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10080,
+                    "default": 0,
+                    "description": "How long the old key keeps working"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "Rotated",
@@ -898,6 +917,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -918,13 +940,95 @@
       }
     },
     "/keys/{id}": {
+      "patch": {
+        "tags": [
+          "API keys"
+        ],
+        "operationId": "updateKey",
+        "summary": "Set or remove an API key's own rate limit",
+        "description": "Minimum role: admin. The limit applies in addition to the tenant's, so it can only be stricter. 404 if the key is missing or revoked.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "API key id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rateLimit"
+                ],
+                "properties": {
+                  "rateLimit": {
+                    "$ref": "#/components/schemas/KeyRateLimit"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "key"
+                  ],
+                  "properties": {
+                    "key": {
+                      "$ref": "#/components/schemas/ApiKey"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "413": {
+            "$ref": "#/components/responses/E413"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          }
+        }
+      },
       "delete": {
         "tags": [
           "API keys"
         ],
         "operationId": "revokeKey",
         "summary": "Revoke an API key",
-        "description": "Minimum role: admin. 404 if the key is missing or already revoked. Takes effect immediately (cache entry deleted).",
+        "description": "Minimum role: admin. 404 if the key is missing or already revoked. Takes effect at once, and within 5 seconds on an instance that could not be told.",
         "security": [
           {
             "sessionCookie": []
@@ -1473,7 +1577,7 @@
         ],
         "operationId": "putRateLimit",
         "summary": "Replace the tenant rate limit",
-        "description": "Minimum role: admin. Applies within about 5 s on every node. windowMs is used only by sliding_window; refillRate only by token_bucket and leaky_bucket; all four fields are still required.",
+        "description": "Minimum role: admin. Applies at once, and within 5 seconds on an instance that could not be told. windowMs is used only by sliding_window; refillRate only by token_bucket and leaky_bucket; all four fields are still required.",
         "security": [
           {
             "sessionCookie": []
@@ -2291,7 +2395,7 @@
         ],
         "operationId": "analyticsOverview",
         "summary": "Traffic overview",
-        "description": "Minimum role: viewer (admin also allowed). Aggregated from request_logs; cached 10 s. Latency figures cover only requests that reached an upstream and are null when there were none.",
+        "description": "Minimum role: viewer (admin also allowed). Aggregated from request_logs; cached 10 s. Latency figures cover only requests that reached an upstream and are null when there were none. For 24h and 7d the percentiles are within about 3% of the exact value; everything else is exact.",
         "security": [
           {
             "sessionCookie": []
@@ -2741,7 +2845,7 @@
         ],
         "operationId": "proxy_get",
         "summary": "Proxy GET to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -2826,7 +2930,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -2908,7 +3012,7 @@
         ],
         "operationId": "proxy_post",
         "summary": "Proxy POST to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3001,7 +3105,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3083,7 +3187,7 @@
         ],
         "operationId": "proxy_put",
         "summary": "Proxy PUT to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3176,7 +3280,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3258,7 +3362,7 @@
         ],
         "operationId": "proxy_patch",
         "summary": "Proxy PATCH to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3351,7 +3455,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3433,7 +3537,7 @@
         ],
         "operationId": "proxy_delete",
         "summary": "Proxy DELETE to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3526,7 +3630,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3608,7 +3712,7 @@
         ],
         "operationId": "proxy_head",
         "summary": "Proxy HEAD to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3693,7 +3797,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -3775,7 +3879,7 @@
         ],
         "operationId": "proxy_options",
         "summary": "Proxy OPTIONS to the tenant's upstream",
-        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is streamed back unchanged except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
+        "description": "`{path}` is `<routePrefix>/<rest>`: the first segment selects the tenant's route (see /admin/routes) and the rest plus the query string are appended to that route's targetUrl. Authenticated with a tenant API key. Order: auth, telemetry, rate limit, proxy. The upstream response (status, headers, body) is passed back unchanged, still compressed if the upstream compressed it, except hop-by-hop headers, Server and X-Powered-By. The API key and the Fluxgate_session cookie are not forwarded; send upstream credentials in X-Upstream-Authorization and they arrive as Authorization. Redirects are not followed. In the app this is the single wildcard route `/gateway/*`, which matches any depth. The gateway adds no CORS headers and OPTIONS also requires the API key.",
         "security": [
           {
             "apiKey": []
@@ -3860,7 +3964,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded, or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
+            "description": "Rate limit of the key or the tenant exceeded, or too many of the tenant's requests still in progress (error CONCURRENCY_LIMIT), or more than 100 attempts per minute from this address with keys that are not valid (error TOO_MANY_REQUESTS, only Retry-After is sent). A key that has already worked is not affected by the second.",
             "headers": {
               "X-RateLimit-Limit": {
                 "description": "Configured capacity",
@@ -4435,7 +4539,10 @@
           "hint",
           "createdAt",
           "expiresAt",
-          "revokedAt"
+          "revokedAt",
+          "lastUsedAt",
+          "rateLimit",
+          "replacedBy"
         ],
         "properties": {
           "id": {
@@ -4466,8 +4573,38 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Behind by up to a minute"
+          },
+          "rateLimit": {
+            "$ref": "#/components/schemas/KeyRateLimit"
+          },
+          "replacedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The key this one was rotated to. Until expiresAt, unless revoked, both work."
           }
         }
+      },
+      "KeyRateLimit": {
+        "description": "A limit for one key, in addition to the tenant's. Null for none.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RateLimitConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "CreateKeyRequest": {
         "type": "object",
@@ -4484,6 +4621,9 @@
             "minimum": 1,
             "maximum": 3650,
             "description": "Omit for a key that never expires"
+          },
+          "rateLimit": {
+            "$ref": "#/components/schemas/KeyRateLimit"
           }
         }
       },
@@ -4955,26 +5095,6 @@
           }
         }
       },
-      "AnomalyWebhookData": {
-        "description": "The alert as received plus the stored anomaly id. alertType is delivered here although it is not stored on the anomaly.",
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/AlertRequest"
-          },
-          {
-            "type": "object",
-            "required": [
-              "anomalyId"
-            ],
-            "properties": {
-              "anomalyId": {
-                "type": "string",
-                "format": "uuid"
-              }
-            }
-          }
-        ]
-      },
       "WebhookEnvelope": {
         "type": "object",
         "required": [
@@ -5374,6 +5494,26 @@
             "format": "date-time"
           }
         }
+      },
+      "AnomalyWebhookData": {
+        "description": "The alert as received plus the stored anomaly id. alertType is delivered here although it is not stored on the anomaly.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AlertRequest"
+          },
+          {
+            "type": "object",
+            "required": [
+              "anomalyId"
+            ],
+            "properties": {
+              "anomalyId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ]
       }
     }
   }

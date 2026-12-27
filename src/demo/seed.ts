@@ -6,7 +6,9 @@ import {
   apiKeys,
   gatewayRoutes,
   rateLimitConfigs,
+  requestKeyRollups,
   requestLogs,
+  requestRollups,
   tenants,
   users,
   webhookEndpoints,
@@ -103,8 +105,10 @@ const seed = async () => {
   await db.transaction(async (tx) => {
     if (existing) {
       await tx.delete(tenants).where(eq(tenants.id, DEMO_TENANT_ID));
-      // request_logs has no foreign key, so the cascade does not reach it.
-      await tx.delete(requestLogs).where(eq(requestLogs.tenantId, DEMO_TENANT_ID));
+      // These have no foreign key, so the cascade does not reach them.
+      for (const table of [requestLogs, requestRollups, requestKeyRollups]) {
+        await tx.delete(table).where(eq(table.tenantId, DEMO_TENANT_ID));
+      }
     }
     await tx.insert(tenants).values({ id: DEMO_TENANT_ID, name: "Acme Payments (demo)", plan: "pro" });
     await tx.insert(users).values([

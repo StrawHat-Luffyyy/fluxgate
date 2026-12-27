@@ -112,6 +112,18 @@ describe("tenant isolation", () => {
     it("returns 404 when rotating another tenant's key", async () => {
       const key = await createApiKey(tenantA);
       expect((await tenantB.request("POST", `/keys/${key.id}/rotate`)).status).toBe(404);
+      const withGrace = await tenantB.request("POST", `/keys/${key.id}/rotate`, { gracePeriodMinutes: 60 });
+      expect(withGrace.status).toBe(404);
+      const { keys } = (await (await tenantA.request("GET", "/keys")).json()) as { keys: unknown[] };
+      expect(keys).toHaveLength(1);
+    });
+
+    it("returns 404 when limiting another tenant's key, and changes nothing", async () => {
+      const key = await createApiKey(tenantA);
+      const rateLimit = { strategy: "token_bucket", capacity: 1, refillRate: 1, windowMs: 60_000 };
+      expect((await tenantB.request("PATCH", `/keys/${key.id}`, { rateLimit })).status).toBe(404);
+      const { keys } = (await (await tenantA.request("GET", "/keys")).json()) as { keys: { rateLimit: unknown }[] };
+      expect(keys[0].rateLimit).toBeNull();
     });
 
     it("never returns the key hash", async () => {

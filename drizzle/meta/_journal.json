@@ -36,6 +36,27 @@
       "when": 1798310805166,
       "tag": "0004_sessions_links_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798356523855,
+      "tag": "0005_api_key_rotation_and_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798356540297,
+      "tag": "0006_webhook_due_and_request_rollups",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798356542447,
+      "tag": "0007_request_rollup_trigger",
+      "breakpoints": true
     }
   ]
 }

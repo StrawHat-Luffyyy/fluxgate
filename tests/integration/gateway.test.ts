@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
 import { serve, type ServerType } from "@hono/node-server";
 import { eq } from "drizzle-orm";
@@ -231,18 +231,18 @@ describe("gateway request path", () => {
     expect(last?.body).toBe('{"hello":"world"}');
   });
 
-  it("returns a gzip upstream's body decoded, without a stale Content-Encoding", async () => {
+  it("passes a compressed body on as it is, with its Content-Encoding", async () => {
     const res = await call("/gateway/svc/gzip");
-    expect(res.headers.get("content-encoding")).toBeNull();
-    expect(await res.text()).toBe("decompressed body");
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(gunzipSync(await res.arrayBuffer()).toString()).toBe("decompressed body");
   });
 
-  it("does not trust an upstream's length for a decoded body, even if it hides the encoding", async () => {
+  it("keeps length and encoding true to the body, even if an upstream tries to hide them", async () => {
     // Too short a length would leave the rest of the body on the connection, where a proxy
     // in front of the gateway could read it as the answer to someone else's request.
     const body = gzipSync("x".repeat(1_000));
     const hostile = await startTestServer((_, res) => {
-      res.setHeader("Connection", "close, Content-Encoding");
+      res.setHeader("Connection", "close, Content-Encoding, content-length");
       res.setHeader("Content-Encoding", "gzip");
       res.setHeader("Content-Length", body.length);
       res.end(body);
@@ -250,8 +250,9 @@ describe("gateway request path", () => {
     try {
       await addRoute("/hostile", hostile.url);
       const res = await call("/gateway/hostile");
-      expect(await res.text()).toHaveLength(1_000);
-      expect(res.headers.get("content-length")).toBeNull();
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(body);
+      expect(res.headers.get("content-encoding")).toBe("gzip");
+      expect(res.headers.get("content-length")).toBe(String(body.length));
     } finally {
       await hostile.close();
     }

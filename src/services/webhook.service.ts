@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { webhookDeliveries, webhookEndpoints } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
@@ -155,12 +155,12 @@ export async function createDeliveries(
   return tx
     .insert(webhookDeliveries)
     .values(endpoints.map(({ id }) => ({ tenantId, endpointId: id, eventType, payload })))
-    .returning({ id: webhookDeliveries.id });
+    .returning({ id: webhookDeliveries.id, tenantId: webhookDeliveries.tenantId });
 }
 
 /** Call after commit. Failures are left for the sweeper. */
-export const enqueueDeliveries = (deliveries: { id: string }[]) =>
-  Promise.all(deliveries.map(({ id }) => enqueueDelivery(id)));
+export const enqueueDeliveries = (deliveries: { id: string; tenantId: string }[]) =>
+  Promise.all(deliveries.map(({ id, tenantId }) => enqueueDelivery(id, tenantId)));
 
 export async function sendTestEvent(actor: Actor, endpointId: string) {
   const { tenantId } = actor;
@@ -184,7 +184,7 @@ export async function sendTestEvent(actor: Actor, endpointId: string) {
     await recordAudit(tx, actor, "webhook.tested", endpointId, { deliveryId: created.id });
     return created;
   });
-  await enqueueDelivery(delivery.id);
+  await enqueueDelivery(delivery.id, tenantId);
   return delivery;
 }
 
@@ -192,7 +192,13 @@ export async function retryDelivery(actor: Actor, deliveryId: string) {
   const delivery = await db.transaction(async (tx) => {
     const [retried] = await tx
       .update(webhookDeliveries)
-      .set({ status: "pending", attempts: 0, lastError: null, updatedAt: new Date() })
+      .set({
+        status: "pending",
+        attempts: 0,
+        lastError: null,
+        nextAttemptAt: sql`now()`,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(webhookDeliveries.id, deliveryId),
@@ -205,6 +211,6 @@ export async function retryDelivery(actor: Actor, deliveryId: string) {
     await recordAudit(tx, actor, "webhook.delivery_retried", deliveryId);
     return retried;
   });
-  await enqueueRetry(delivery.id);
+  await enqueueRetry(delivery.id, actor.tenantId);
   return delivery;
 }

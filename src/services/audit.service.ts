@@ -24,6 +24,7 @@ export type AuditAction =
   | "member.role_changed"
   | "member.removed"
   | "key.created"
+  | "key.updated"
   | "key.rotated"
   | "key.revoked"
   | "route.created"
