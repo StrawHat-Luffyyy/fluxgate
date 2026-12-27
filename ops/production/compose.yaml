@@ -158,7 +158,7 @@ services:
   # Postgres, so it is not saved to disk.
   redis:
     <<: *service
-    image: redis:7.4.12-alpine
+    image: redis:8.12.2-alpine
     user: redis
     read_only: true
     entrypoint: ["/bin/sh", "-c"]
