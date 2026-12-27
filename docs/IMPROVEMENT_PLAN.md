@@ -178,7 +178,7 @@ The thresholds behind the health statement are reasoned choices, not measured.
 - [~] Nine alert rules, each with a runbook entry. Five watch the gateway: down, error rate, fail-open, webhook backlog and dropped telemetry. Four watch the consumer: down, disconnected from Kafka, behind, and unable to deliver alerts. Writing them showed that `kafka_connected` never returned to 0, which is fixed. **Nobody is notified yet**, because there is no Alertmanager, and a consumer whose loop hangs completely is not noticed
 - [x] Runbook: deploy, upgrade, roll back, rotate secrets, back up and restore
 - [x] Backend tests are type-checked and linted, and there are tests for several instances, hung Redis, aborts and key floods
-- [~] `SECURITY.md`, README and OpenAPI are up to date. **`SECURITY.md` still needs a contact address.** The benchmarks and screenshots are from the finished code. The changes to `CLAUDE.md` are drafted and not applied yet
+- [~] `SECURITY.md`, README, OpenAPI and `CLAUDE.md` are up to date. **`SECURITY.md` still needs a contact address.** The benchmarks and screenshots are from the finished code
 
 | Criterion | Result |
 | --- | --- |
