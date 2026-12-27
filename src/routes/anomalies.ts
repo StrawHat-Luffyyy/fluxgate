@@ -10,6 +10,7 @@ const status = z.enum(["open", "acknowledged", "resolved"]);
 
 const listQuery = z.object({
   status: status.optional(),
+  incidentId: z.union([z.uuid(), z.literal("none")]).optional(),
   cursor: z.string().max(128).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });

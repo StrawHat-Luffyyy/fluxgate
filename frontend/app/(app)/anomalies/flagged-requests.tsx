@@ -6,57 +6,19 @@ import {
   useQueryClient,
   type InfiniteData,
 } from "@tanstack/react-query";
-import { Activity, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  Badge,
-  EmptyState,
-  ErrorState,
-  PageHeader,
-  Panel,
-  ReadOnlyNote,
-  StaleBanner,
-  TableSkeleton,
-  type BadgeTone,
-} from "@/components/ui/primitives";
+import { Badge, ErrorState, ReadOnlyNote, TableSkeleton } from "@/components/ui/primitives";
 import { CopyIconButton } from "@/components/ui/secret-dialog";
-import { Segmented } from "@/components/ui/switch";
 import { api, errorMessage } from "@/lib/api";
-import { formatBytes, formatDateTime, formatLatency, formatRelative } from "@/lib/format";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatStatistic, STATUS, statisticLabel } from "@/lib/incidents";
 import { queryKeys, useMe } from "@/lib/queries";
 import type { Anomaly, AnomalyPage, AnomalyStatus } from "@/lib/types";
 
-type Filter = "all" | AnomalyStatus;
-
-const FILTERS = [
-  { value: "all", label: "All" },
-  { value: "open", label: "Open" },
-  { value: "acknowledged", label: "Acknowledged" },
-  { value: "resolved", label: "Resolved" },
-] as const;
-
 const PAGE_SIZE = 25;
-const listKey = (filter: Filter) => [...queryKeys.anomalies, "list", filter] as const;
-
-const STATUS: Record<AnomalyStatus, { label: string; tone: BadgeTone }> = {
-  open: { label: "Open", tone: "bad" },
-  acknowledged: { label: "Acknowledged", tone: "warn" },
-  resolved: { label: "Resolved", tone: "ok" },
-};
-
-// The wire names from RequestFeatures, in units a person can read. A feature the UI
-// has not heard of still shows, under its raw name.
-const FEATURES: Record<string, { label: string; format: (value: number) => string }> = {
-  requestByteSize: { label: "Request size", format: formatBytes },
-  responseByteSize: { label: "Response size", format: formatBytes },
-  latencyMs: { label: "Latency", format: formatLatency },
-};
-
-const featureLabel = (name: string) => FEATURES[name]?.label ?? name;
-const featureValue = (name: string, value: number) =>
-  FEATURES[name]?.format(value) ?? String(value);
 
 const DETECTORS: Record<string, string> = {
   forest: "Isolation Forest",
@@ -79,7 +41,7 @@ function Attribution({ attribution }: { attribution: Record<string, number> }) {
         const anomalous = value < 0;
         return (
           <li key={name} className="grid grid-cols-[6.5rem_1fr_auto] items-center gap-3 sm:grid-cols-[7.5rem_1fr_11rem]">
-            <span className="text-xs text-fg-2">{featureLabel(name)}</span>
+            <span className="text-xs text-fg-2">{statisticLabel(name)}</span>
             <div aria-hidden className="relative h-3">
               <span className="absolute inset-y-0 left-1/2 w-px bg-line-strong" />
               <span
@@ -168,12 +130,10 @@ function WhyFlagged({ anomaly }: { anomaly: Anomaly }) {
 
 function AnomalyDetail({
   anomaly,
-  canEdit,
   onSetStatus,
 }: {
   anomaly: Anomaly;
-  canEdit: boolean;
-  onSetStatus: (status: AnomalyStatus) => void;
+  onSetStatus?: (status: AnomalyStatus) => void;
 }) {
   return (
     <div className="flex flex-col gap-4 border-t border-line bg-sunken px-4 py-4">
@@ -181,8 +141,8 @@ function AnomalyDetail({
 
       <dl className="grid grid-cols-2 gap-3 border-t border-line pt-4 sm:grid-cols-3 lg:grid-cols-6">
         {Object.entries(anomaly.features).map(([name, value]) => (
-          <Fact key={name} label={featureLabel(name)}>
-            {featureValue(name, value)}
+          <Fact key={name} label={statisticLabel(name)}>
+            {formatStatistic(name, value)}
           </Fact>
         ))}
         <Fact label="Detector">{DETECTORS[anomaly.detector] ?? anomaly.detector}</Fact>
@@ -204,7 +164,7 @@ function AnomalyDetail({
           </span>
           <CopyIconButton value={anomaly.requestId} label="Copy request ID" />
         </div>
-        {canEdit && (
+        {onSetStatus && (
           <div className="flex gap-2">
             {anomaly.status === "open" && (
               <Button size="sm" onClick={() => onSetStatus("acknowledged")}>
@@ -230,14 +190,17 @@ function AnomalyDetail({
 
 function AnomalyRow({
   anomaly,
-  canEdit,
+  showStatus = false,
+  defaultOpen = false,
   onSetStatus,
 }: {
   anomaly: Anomaly;
-  canEdit: boolean;
-  onSetStatus: (status: AnomalyStatus) => void;
+  /** Only where the row is triaged by itself. Otherwise its incident has the status. */
+  showStatus?: boolean;
+  defaultOpen?: boolean;
+  onSetStatus?: (status: AnomalyStatus) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const status = STATUS[anomaly.status];
   return (
     <li data-testid="anomaly-row">
@@ -254,9 +217,9 @@ function AnomalyRow({
         <span className="min-w-0 flex-1">
           <span className="block text-sm break-words">{anomaly.message}</span>
           <span className="mt-0.5 block text-xs text-fg-3">
-            {featureLabel(anomaly.topFeature)}{" "}
+            {statisticLabel(anomaly.topFeature)}{" "}
             <span className="tabular-nums">
-              {featureValue(anomaly.topFeature, anomaly.topFeatureValue)}
+              {formatStatistic(anomaly.topFeature, anomaly.topFeatureValue)}
             </span>{" "}
             · {DETECTORS[anomaly.detector] ?? anomaly.detector}
             {" · "}
@@ -265,123 +228,155 @@ function AnomalyRow({
             </time>
           </span>
         </span>
-        <span className="shrink-0">
-          <Badge tone={status.tone}>{status.label}</Badge>
-        </span>
+        {showStatus && (
+          <span className="shrink-0">
+            <Badge tone={status.tone}>{status.label}</Badge>
+          </span>
+        )}
       </button>
-      {open && <AnomalyDetail anomaly={anomaly} canEdit={canEdit} onSetStatus={onSetStatus} />}
+      {open && <AnomalyDetail anomaly={anomaly} onSetStatus={onSetStatus} />}
     </li>
   );
 }
 
-const EMPTY_COPY: Record<Filter, string> = {
-  all: "When the detection service flags a request from this workspace, it appears here with an explanation of why. No anomaly has been recorded yet.",
-  open: "No anomaly is waiting for attention.",
-  acknowledged: "No anomaly is currently acknowledged.",
-  resolved: "No anomaly has been resolved yet.",
-};
-
-type Pages = InfiniteData<AnomalyPage, string | undefined>;
-
-export function AnomaliesView() {
-  const client = useQueryClient();
-  const { data: me } = useMe();
-  const canEdit = me?.role === "admin";
-  const [filter, setFilter] = useState<Filter>("all");
-
-  const query = useInfiniteQuery({
-    queryKey: listKey(filter),
+/** `of` is an incident's id, or "none" for what was flagged before incidents existed. */
+const useFlagged = (of: string, enabled = true) =>
+  useInfiniteQuery({
+    enabled,
+    queryKey: [...queryKeys.anomalies, of] as const,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-      if (filter !== "all") params.set("status", filter);
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), incidentId: of });
       if (pageParam) params.set("cursor", pageParam);
       return api<AnomalyPage>(`/anomalies?${params}`, { signal });
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
-    refetchInterval: 15_000,
   });
+
+const disclosure = "rounded-lg border border-line bg-surface";
+const summary = "rounded-lg px-4 py-3 text-sm font-medium";
+
+function LoadMore({ query }: { query: ReturnType<typeof useFlagged> }) {
+  if (!query.hasNextPage) return null;
+  return (
+    <div className="flex flex-col items-center gap-2 border-t border-line p-3">
+      {query.isFetchNextPageError && (
+        <p role="alert" className="text-sm text-bad">
+          {errorMessage(query.error)}
+        </p>
+      )}
+      <Button loading={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
+        Load older flagged requests
+      </Button>
+    </div>
+  );
+}
+
+/** The model's reasons, for whoever wants them. An operator can handle an incident without. */
+export function ModelDetails({ incidentId }: { incidentId: string }) {
+  const [open, setOpen] = useState(false);
+  const query = useFlagged(incidentId, open);
+  const anomalies = query.data?.pages.flatMap((page) => page.anomalies) ?? [];
+  return (
+    <details className={disclosure} onToggle={(event) => setOpen(event.currentTarget.open)} data-testid="model-details">
+      <summary className={summary}>Model details: why each request was flagged</summary>
+      <div className="border-t border-line">
+        {query.isPending ? (
+          <TableSkeleton rows={2} />
+        ) : query.isError && anomalies.length === 0 ? (
+          <ErrorState error={query.error} onRetry={() => query.refetch()} />
+        ) : anomalies.length === 0 ? (
+          <p className="px-4 py-6 text-sm text-fg-3">
+            The flagged requests of this incident are no longer stored. They are kept for 90 days.
+          </p>
+        ) : (
+          <>
+            <ul className="divide-y divide-line">
+              {anomalies.map((anomaly) => (
+                <AnomalyRow key={anomaly.id} anomaly={anomaly} defaultOpen={anomalies.length === 1} />
+              ))}
+            </ul>
+            <LoadMore query={query} />
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+type Pages = InfiniteData<AnomalyPage, string | undefined>;
+const WITHOUT_INCIDENT = "none";
+
+/**
+ * What was flagged before requests were grouped into incidents. These rows are triaged one
+ * by one, as they always were. Nothing new is added, so the section goes away by itself when
+ * the last of them is 90 days old.
+ */
+export function FlaggedBeforeIncidents() {
+  const client = useQueryClient();
+  const { data: me } = useMe();
+  const query = useFlagged(WITHOUT_INCIDENT);
 
   const setStatus = useMutation({
     mutationFn: ({ id, status }: { id: string; status: AnomalyStatus }) =>
       api(`/anomalies/${id}`, { method: "PATCH", body: { status } }),
-    // Optimistic in every cached filter: triage should feel instant, and a failure
-    // restores exactly what was there.
+    // Optimistic: triage should feel instant, and a failure restores exactly what was there.
     onMutate: async ({ id, status }) => {
-      const prefix = [...queryKeys.anomalies, "list"];
-      await client.cancelQueries({ queryKey: prefix });
-      const previous = client.getQueriesData<Pages>({ queryKey: prefix });
-      for (const [key, data] of previous) {
-        if (!data) continue;
-        const keyFilter = key[2] as Filter;
-        client.setQueryData<Pages>(key, {
+      const key = [...queryKeys.anomalies, WITHOUT_INCIDENT];
+      await client.cancelQueries({ queryKey: key });
+      const previous = client.getQueryData<Pages>(key);
+      client.setQueryData<Pages>(key, (data) =>
+        data && {
           ...data,
           pages: data.pages.map((page) => ({
             ...page,
-            anomalies: page.anomalies
-              .map((row) => (row.id === id ? { ...row, status } : row))
-              .filter((row) => keyFilter === "all" || row.status === keyFilter),
+            anomalies: page.anomalies.map((row) => (row.id === id ? { ...row, status } : row)),
           })),
-        });
-      }
-      return { previous };
+        },
+      );
+      return { key, previous };
     },
     onError: (err, _vars, context) => {
-      context?.previous.forEach(([key, data]) => client.setQueryData(key, data));
+      if (context) client.setQueryData(context.key, context.previous);
       toast.error(errorMessage(err));
     },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: queryKeys.pulse });
-      return client.invalidateQueries({ queryKey: queryKeys.anomalies });
-    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.anomalies }),
   });
 
   const anomalies = query.data?.pages.flatMap((page) => page.anomalies) ?? [];
-
+  // Most workspaces have none, so nothing is shown until it is known that this one does.
+  if (query.isPending || (query.isSuccess && anomalies.length === 0)) return null;
   return (
-    <>
-      <PageHeader
-        title="Anomalies"
-        description="Requests the detection model flagged as unusual, with the features that drove each decision."
-        actions={me && !canEdit ? <ReadOnlyNote /> : undefined}
-      />
-      <div className="mb-3 overflow-x-auto">
-        <Segmented label="Filter by status" value={filter} options={FILTERS} onChange={setFilter} />
-      </div>
-      {query.isError && anomalies.length > 0 && (
-        <div className="mb-3">
-          <StaleBanner error={query.error} updatedAt={query.dataUpdatedAt} />
-        </div>
-      )}
-      <Panel flush>
-        {query.isPending ? (
-          <TableSkeleton />
-        ) : query.isError && anomalies.length === 0 ? (
+    <details className={disclosure} data-testid="before-incidents">
+      <summary className={summary}>Flagged requests from before incidents</summary>
+      <div className="border-t border-line">
+        {anomalies.length === 0 ? (
           <ErrorState error={query.error} onRetry={() => query.refetch()} />
-        ) : anomalies.length === 0 ? (
-          <EmptyState icon={Activity} title="Nothing here">
-            {EMPTY_COPY[filter]}
-          </EmptyState>
         ) : (
-          <ul className="divide-y divide-line">
-            {anomalies.map((anomaly) => (
-              <AnomalyRow
-                key={anomaly.id}
-                anomaly={anomaly}
-                canEdit={canEdit}
-                onSetStatus={(status) => setStatus.mutate({ id: anomaly.id, status })}
-              />
-            ))}
-          </ul>
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-line px-4 py-3">
+              <p className="max-w-[70ch] text-xs text-fg-2">
+                These were flagged one by one, before FluxGate grouped requests into incidents. They are
+                not counted as active.
+              </p>
+              {me?.role === "viewer" && <ReadOnlyNote />}
+            </div>
+            <ul className="divide-y divide-line">
+              {anomalies.map((anomaly) => (
+                <AnomalyRow
+                  key={anomaly.id}
+                  anomaly={anomaly}
+                  showStatus
+                  onSetStatus={
+                    me?.role === "admin" ? (status) => setStatus.mutate({ id: anomaly.id, status }) : undefined
+                  }
+                />
+              ))}
+            </ul>
+            <LoadMore query={query} />
+          </>
         )}
-      </Panel>
-      {query.hasNextPage && (
-        <div className="mt-3 flex justify-center">
-          <Button loading={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
-            Load older anomalies
-          </Button>
-        </div>
-      )}
-    </>
+      </div>
+    </details>
   );
 }

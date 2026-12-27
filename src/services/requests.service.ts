@@ -4,6 +4,7 @@ import { anomalies, apiKeys, requestLogs } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
 import { cacheGet, cacheSet } from "../redis/cache.js";
 import { ANALYTICS_RANGES, type AnalyticsRange } from "./analytics.service.js";
+import { listIncidents } from "./incident.service.js";
 
 const STATEMENT_TIMEOUT_MS = 5_000;
 const PULSE_CACHE_SECONDS = 5;
@@ -13,6 +14,8 @@ const TOP_ROUTES = 10;
 const PULSE_WINDOW_MINUTES = 15;
 // The navigation shows "99+" from here, so counting further would be wasted work.
 const OPEN_ANOMALIES_CAP = 100;
+/** As many as the overview names. The rest are only counted. */
+const PULSE_INCIDENTS = 3;
 
 export type StatusFilter = "2xx" | "3xx" | "4xx" | "5xx" | "limited" | number;
 
@@ -205,7 +208,12 @@ const getRecentTraffic = (tenantId: string) =>
 /** Cheap enough for every page to poll: what is happening now, whatever range is on screen. */
 export const getPulse = async (tenantId: string) => {
   const traffic = await getRecentTraffic(tenantId);
-  // Not cached: someone who resolves an anomaly expects the count to follow at once.
+  // Not cached, like the count below: someone who resolves an incident expects this to follow
+  // at once. One after the other, because these connections are shared with authentication.
+  const { incidents, activeCount } = await listIncidents(tenantId, {
+    status: "active",
+    limit: PULSE_INCIDENTS,
+  });
   const [open] = rowsOf(
     await db.execute(sql`
       select count(*) as total from (
@@ -215,7 +223,7 @@ export const getPulse = async (tenantId: string) => {
       ) as capped
     `),
   );
-  return { ...traffic, openAnomalies: Number(open.total) };
+  return { ...traffic, openAnomalies: Number(open.total), activeIncidents: activeCount, incidents };
 };
 
 /**

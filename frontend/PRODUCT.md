@@ -10,7 +10,7 @@ web
 
 ## Users
 
-- **Operator (admin).** Runs the APIs behind the gateway. Opens the dashboard when something looks wrong, or to check that nothing is. Creates routes and keys, sets the rate limit, triages anomalies, manages webhooks and the team.
+- **Operator (admin).** Runs the APIs behind the gateway. Opens the dashboard when something looks wrong, or to check that nothing is. Creates routes and keys, sets the rate limit, acknowledges and resolves incidents, manages webhooks and the team.
 - **Viewer.** Sees the same data and cannot change it. Enforced by the API, not only by the interface.
 - **First-time admin.** Has just signed up, has no route, no key and no traffic, and needs one request to go through.
 
@@ -24,14 +24,14 @@ It succeeds when an operator gets from the overview to one failing request in th
 
 ## Positioning
 
-Every number on screen is counted from real rows in the workspace's own request logs, and every anomaly explains which measurement caused it. When there is not enough data to say something, the interface says that instead.
+Every number on screen is counted from real rows in the workspace's own request logs, and every incident says which measurement caused it, what is usual and how far from it the route went. When there is not enough data to say something, the interface says that instead.
 
 ## Operating Context
 
 - The gateway handles a request in the order auth, telemetry, rate limit, proxy. So a request with a bad key is never in the logs, and one that was rate limited is, without having reached the upstream.
-- Request logs are kept for 7 days, anomalies for 90, webhook deliveries for 30 and the audit log for 365.
+- Request logs are kept for 7 days, incidents and flagged requests for 90, webhook deliveries for 30 and the audit log for 365.
 - Request logs are written in batches about once a second, and analytics are cached for 10 seconds. The dashboard is close to live, not live.
-- Anomalies arrive from a separate Python service through Kafka, a few seconds after the request.
+- Incidents arrive from a separate Python service through Kafka: three or four minutes after a route starts to fail, slow down or get more traffic than usual, and a few seconds after a single request far out of range. The page is called Anomalies.
 
 ## Capabilities and Constraints
 

@@ -156,7 +156,7 @@ function Traffic({ overview }: { overview: AnalyticsOverview }) {
   const previous = usePreviousTotals(range);
   const points = useMemo(() => toFlow(timeSeries), [timeSeries]);
   const markers = useMemo(
-    () => timeSeries.filter((b) => b.anomalies > 0).map((b) => ({ time: b.time, count: b.anomalies })),
+    () => timeSeries.filter((b) => b.incidentsStarted > 0).map((b) => ({ time: b.time, count: b.incidentsStarted })),
     [timeSeries],
   );
   const hrefFor = (outcome: FlowOutcome, point: FlowPoint | null) => {
@@ -175,6 +175,7 @@ function Traffic({ overview }: { overview: AnalyticsOverview }) {
         period={`The ${RANGE_LABEL[range]}`}
         points={points}
         markers={markers}
+        markerName="Incidents started"
         markerHref="/anomalies"
         formatTime={formatBucket}
         formatTick={(iso) => formatBucketTick(iso, range)}
@@ -342,7 +343,7 @@ function BucketTable({ rows }: { rows: OverviewBucket[] }) {
             <th scope="col" className="num">p50</th>
             <th scope="col" className="num">p95</th>
             <th scope="col" className="num">p99</th>
-            <th scope="col" className="num">Anomalies</th>
+            <th scope="col" className="num">Incidents started</th>
           </tr>
         </thead>
         <tbody>
@@ -356,7 +357,8 @@ function BucketTable({ rows }: { rows: OverviewBucket[] }) {
               <td className="num whitespace-nowrap">{formatLatency(row.p50LatencyMs)}</td>
               <td className="num whitespace-nowrap">{formatLatency(row.p95LatencyMs)}</td>
               <td className="num whitespace-nowrap">{formatLatency(row.p99LatencyMs)}</td>
-              <td className="num">{formatCount(row.anomalies)}</td>
+              {/* An overview cached just before an upgrade of the gateway does not have it. */}
+              <td className="num">{formatCount(row.incidentsStarted ?? 0)}</td>
             </tr>
           ))}
         </tbody>

@@ -73,7 +73,7 @@ One request ID and trace ID follow this whole path through the logs of every pro
 - **API keys:** create, rotate and revoke. Keys are stored as hashes and shown once. A rotated key stops at once or after a grace period, a key can have a rate limit of its own, and each shows when it was last used.
 - **Rate limiting:** token bucket, leaky bucket or sliding window, chosen per tenant, and per key if it needs a stricter one.
 - **Analytics:** traffic, p50/p95/p99 latency, error rate, rate-limit hits, top routes and top consumers, from real request logs.
-- **Incident detection:** error rate, failed logins, latency and volume per route, plus single outliers. Alerts are grouped into incidents that resolve by themselves. The dashboard shows flagged requests; its incident screens are not built yet, so use `GET /incidents`.
+- **Incident detection:** error rate, failed logins, latency and volume per route, plus single outliers. Alerts are grouped into incidents that resolve by themselves. The dashboard says what broke, since when, how far from usual it is, and which requests were affected.
 - **Webhooks:** per-tenant endpoints with HMAC signatures, encrypted secrets that rotate without downtime, retries, a dead state, manual retry and a delivery log.
 - **Account security:** sessions that can be listed and ended at once, password change and admin-issued reset links, login throttles per address and per account, and an audit log of every change, on the Activity page and at `GET /audit`.
 - **Operations:** liveness and readiness endpoints, graceful shutdown, structured logs with trace IDs, Prometheus metrics, a provisioned Grafana dashboard, and non-root images with healthchecks.

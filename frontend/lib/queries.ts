@@ -8,6 +8,7 @@ import type {
   AnalyticsRange,
   ApiKey,
   GatewayRoute,
+  IncidentDetail,
   Invite,
   Me,
   PreviousTotals,
@@ -34,6 +35,8 @@ export const queryKeys = {
   keys: ["keys"] as const,
   rateLimit: ["rate-limit"] as const,
   anomalies: ["anomalies"] as const,
+  incidents: ["incidents"] as const,
+  incident: (id: string) => ["incidents", "detail", id] as const,
   endpoints: ["webhooks", "endpoints"] as const,
   deliveries: ["webhooks", "deliveries"] as const,
   team: ["team"] as const,
@@ -127,7 +130,7 @@ export const useSessions = () =>
       api<{ sessions: AccountSession[] }>("/auth/sessions", { signal }).then((r) => r.sessions),
   });
 
-/** On every page, for the open anomaly count and the setup checklist. */
+/** On every page, for the active incident count and the setup checklist. */
 export const usePulse = () =>
   useQuery({
     queryKey: queryKeys.pulse,
@@ -158,6 +161,16 @@ export const useRequest = (id: string) =>
   useQuery({
     queryKey: queryKeys.request(id),
     queryFn: ({ signal }) => api<RequestDetail>(`/requests/${id}`, { signal }),
+  });
+
+export const useIncident = (id: string) =>
+  useQuery({
+    queryKey: queryKeys.incident(id),
+    queryFn: ({ signal }) =>
+      api<{ incident: IncidentDetail }>(`/incidents/${encodeURIComponent(id)}`, { signal }).then((r) => r.incident),
+    // Nothing more is measured once it has ended.
+    refetchInterval: (query) =>
+      query.state.data && query.state.data.status !== "resolved" ? 15_000 : false,
   });
 
 /** /health/ready answers 503 with the same body when not ready, so that is data too. */

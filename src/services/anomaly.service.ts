@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { anomalies, tenants } from "../db/schema.js";
 import { AppError } from "../lib/AppError.js";
@@ -138,10 +138,18 @@ export interface AnomalyCursor {
 
 export async function listAnomalies(
   tenantId: string,
-  options: { status?: AnomalyStatus; cursor?: AnomalyCursor; limit: number },
+  options: {
+    status?: AnomalyStatus;
+    /** "none" is what was flagged before incidents existed. */
+    incidentId?: string;
+    cursor?: AnomalyCursor;
+    limit: number;
+  },
 ) {
   const conditions = [eq(anomalies.tenantId, tenantId)];
   if (options.status) conditions.push(eq(anomalies.status, options.status));
+  if (options.incidentId === "none") conditions.push(isNull(anomalies.incidentId));
+  else if (options.incidentId) conditions.push(eq(anomalies.incidentId, options.incidentId));
   if (options.cursor) {
     // Compared as a pair: rows sharing a timestamp at a page boundary are not skipped.
     conditions.push(

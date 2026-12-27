@@ -23,6 +23,7 @@ export interface OverviewBucket {
   p95LatencyMs: number | null;
   p99LatencyMs: number | null;
   anomalies: number;
+  incidentsStarted: number;
 }
 
 export interface AnalyticsOverview {
@@ -69,8 +70,12 @@ export interface Pulse {
   lastRequestAt: string | null;
   /** Whether any of those reached an upstream. */
   hasProxied: boolean;
-  /** Counted up to 100. */
+  /** Flagged requests that nobody has triaged, counted up to 100. */
   openAnomalies: number;
+  /** Open and acknowledged, whenever they started. */
+  activeIncidents: number;
+  /** The three of those that started last. */
+  incidents: Incident[];
 }
 
 export interface PreviousTotals {
@@ -169,11 +174,74 @@ export interface RateLimitConfig {
   windowMs: number;
 }
 
+export type IncidentStatus = "open" | "acknowledged" | "resolved";
+
+export interface Incident {
+  id: string;
+  /** What went out of range. The dashboard can meet names it does not know. */
+  signal: string;
+  /** Null when the alert did not name a route, as from an older consumer. */
+  routePrefix: string | null;
+  status: IncidentStatus;
+  /** "window" judges minutes of traffic. Anything else judged single requests. */
+  detector: string;
+  /** The detector's own sentence, from when the incident opened. */
+  summary: string;
+  /** What the four numbers below measure. */
+  statistic: string;
+  /** Usual for the route. For single requests, the largest in the hour before. */
+  baseline: number | null;
+  threshold: number | null;
+  /** The latest value. For single requests, the first one flagged. */
+  observed: number;
+  peak: number;
+  /** Flagged requests. 0 for a window detector. */
+  eventCount: number;
+  startedAt: string;
+  lastSeenAt: string;
+  endedAt: string | null;
+  resolution: string | null;
+  acknowledgedAt: string | null;
+  acknowledgedBy: string | null;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+}
+
+export interface IncidentDetail extends Incident {
+  requestIds: string[];
+  /** A filter for the request log. Null is "does not apply". */
+  affectedRequests: {
+    routePrefix: string | null;
+    from: string;
+    to: string | null;
+    statusCodes: number[] | null;
+    minStatusCode: number | null;
+    minLatencyMs: number | null;
+    minBytes: number | null;
+  };
+}
+
+export interface IncidentPage {
+  incidents: Incident[];
+  activeCount: number;
+  nextCursor: string | null;
+}
+
+export type AffectedRequest = Omit<LoggedRequest, "upstreamCalled" | "keyName" | "keyHint">;
+
+export interface AffectedRequestPage {
+  requests: AffectedRequest[];
+  nextCursor: string | null;
+}
+
 export type AnomalyStatus = "open" | "acknowledged" | "resolved";
 
 export interface Anomaly {
   id: string;
   tenantId: string;
+  /** Null for what was flagged before incidents existed. */
+  incidentId: string | null;
   requestId: string;
   status: AnomalyStatus;
   detector: string;

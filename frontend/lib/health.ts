@@ -1,4 +1,5 @@
 import { formatCount, formatPercent, formatRelative } from "./format";
+import { describeIncident } from "./incidents";
 import type { Pulse, Readiness } from "./types";
 
 /** Under this many requests one failure moves the rate by 5 points, so a rate says nothing. */
@@ -46,7 +47,7 @@ export const judgeTraffic = (pulse: Pulse): Health => {
   if (recent.requests < MIN_REQUESTS_TO_JUDGE) {
     const counts = [
       recent.failed > 0 && `${formatCount(recent.failed)} failed`,
-      recent.limited > 0 && `${formatCount(recent.limited)} hit the rate limit`,
+      recent.limited > 0 && `${formatCount(recent.limited)} hit a rate limit`,
     ].filter(Boolean);
     return {
       tone: "unknown",
@@ -73,7 +74,7 @@ export const judgeTraffic = (pulse: Pulse): Health => {
   if (limitedShare >= LIMITED_SHARE) {
     return {
       tone: "warn",
-      title: "Clients are hitting the rate limit",
+      title: "Clients are hitting a rate limit",
       detail: `${formatPercent(limitedShare)} of ${requests(recent.requests)} were turned away ${lately}.`,
       look: "limited",
     };
@@ -81,10 +82,34 @@ export const judgeTraffic = (pulse: Pulse): Health => {
   return {
     tone: "ok",
     title: "Traffic is healthy",
-    detail: `${requests(recent.requests)} ${lately}: ${formatPercent(failedShare)} failed and ${formatPercent(limitedShare)} hit the rate limit.`,
+    detail: `${requests(recent.requests)} ${lately}: ${formatPercent(failedShare)} failed and ${formatPercent(limitedShare)} hit a rate limit.`,
     look,
   };
 };
+
+/**
+ * What the traffic says, unless an incident is active. An incident compares a route with its
+ * own last hour, so it can be far from usual while the workspace as a whole looks fine.
+ */
+export const judgeHealth = (pulse: Pulse): Health => {
+  const traffic = judgeTraffic(pulse);
+  // Missing only while a gateway from before these fields is still running.
+  const { incidents = [], activeIncidents = 0 } = pulse;
+  // Two queries, so an incident that opens between them is in only one.
+  const active = Math.max(activeIncidents, incidents.length);
+  if (active === 0) return traffic;
+  const handled = incidents.length === active && incidents.every(({ status }) => status === "acknowledged");
+  return {
+    ...traffic,
+    tone: handled && traffic.tone !== "bad" ? "warn" : "bad",
+    title:
+      active === 1 && incidents.length === 1
+        ? describeIncident(incidents[0]).title
+        : `${formatCount(active)} ${active === 1 ? "incident is" : "incidents are"} active`,
+  };
+};
+
+export const DETECTION_DOWN = "Kafka is down, so new incidents are not being detected.";
 
 /** What a dependency being down means for traffic, in the operator's terms. */
 export const dependencyWarnings = (readiness: Readiness | undefined): string[] => {
@@ -93,6 +118,6 @@ export const dependencyWarnings = (readiness: Readiness | undefined): string[] =
   return [
     postgres === "down" && "Postgres is down, so only recently seen API keys work and nothing here can be updated.",
     redis === "down" && "Redis is down, so rate limits are not being enforced.",
-    kafka === "down" && "Kafka is down, so new anomalies are not being detected.",
+    kafka === "down" && DETECTION_DOWN,
   ].filter((line) => typeof line === "string");
 };

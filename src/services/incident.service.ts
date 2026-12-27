@@ -410,8 +410,10 @@ export const listIncidentRequests = async (
   if (row.signal !== "volume") conditions.push(eq(requestLogs.upstreamCalled, true));
   if (statusCodes) conditions.push(inArray(requestLogs.statusCode, statusCodes));
   if (minStatusCode) conditions.push(sql`${requestLogs.statusCode} >= ${minStatusCode}`);
-  if (minLatencyMs) conditions.push(sql`${requestLogs.latencyMs} >= ${minLatencyMs}`);
-  if (minBytes) conditions.push(sql`greatest(${requestLogs.requestBytes}, ${requestLogs.responseBytes}) >= ${minBytes}`);
+  // Thresholds are computed, so they have fractions, and without the cast Postgres reads the
+  // parameter as the type of the column and refuses it.
+  if (minLatencyMs) conditions.push(sql`${requestLogs.latencyMs} >= ${minLatencyMs}::float8`);
+  if (minBytes) conditions.push(sql`greatest(${requestLogs.requestBytes}, ${requestLogs.responseBytes}) >= ${minBytes}::float8`);
   if (row.threshold === null) {
     // From an older consumer, which says neither what it compared with nor when the request
     // was made: only the requests it named.

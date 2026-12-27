@@ -18,7 +18,7 @@ import { setTheme, useThemeChoice, type ThemeChoice } from "@/lib/theme";
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { data: me } = useMe();
-  const open = usePulse().data?.openAnomalies ?? 0;
+  const incidents = usePulse().data?.activeIncidents ?? 0;
   return (
     <nav aria-label="Main" className="flex flex-col gap-4">
       {navFor(me?.role === "admin").map((group, index) => (
@@ -28,13 +28,14 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
           )}
           <ul className="flex flex-col gap-px">
             {group.items.map(({ href, label, icon: Icon }) => {
-              const active = pathname === href;
+              const here = pathname === href;
+              const active = here || pathname.startsWith(`${href}/`);
               return (
                 <li key={href}>
                   <Link
                     href={href}
                     onClick={onNavigate}
-                    aria-current={active ? "page" : undefined}
+                    aria-current={here ? "page" : active ? "true" : undefined}
                     className={`flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors touch:h-11 ${
                       active
                         ? "bg-neutral-soft font-medium text-fg"
@@ -43,11 +44,10 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
                   >
                     <Icon aria-hidden className="size-4" />
                     {label}
-                    {href === "/anomalies" && open > 0 && (
+                    {href === "/anomalies" && incidents > 0 && (
                       <span className="ml-auto inline-flex items-center gap-1 text-xs text-bad">
                         <BellRing aria-hidden className="size-3" />
-                        {/* The gateway stops counting at 100. */}
-                        {open >= 100 ? "99+" : open} open
+                        {incidents >= 100 ? "99+" : incidents} active
                       </span>
                     )}
                   </Link>

@@ -157,8 +157,12 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await shoot(page, `rate-limit-${variant}`);
 
     await page.goto("/anomalies");
-    await page.getByTestId("anomaly-row").filter({ hasText: "range guard limit" }).getByRole("button").first().click();
+    await expect(page.getByTestId("incident-row").first()).toBeVisible();
     await shoot(page, `anomalies-${variant}`);
+    await page.getByRole("link", { name: "One route sent responses far larger than usual" }).click();
+    await page.getByText("Model details").click();
+    await page.getByTestId("anomaly-row").filter({ hasText: "range guard limit" }).getByRole("button").first().click();
+    await shoot(page, `incident-${variant}`);
 
     await page.goto("/webhooks");
     await expect(page.getByTestId("delivery-row").first()).toBeVisible();

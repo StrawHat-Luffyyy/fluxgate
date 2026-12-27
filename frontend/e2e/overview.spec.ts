@@ -1,9 +1,10 @@
 import type { Page } from "@playwright/test";
-import { judgeTraffic } from "../lib/health";
-import type { Pulse } from "../lib/types";
+import { judgeHealth, judgeTraffic } from "../lib/health";
+import type { Incident, Pulse } from "../lib/types";
 import {
   expect,
   GATEWAY_URL,
+  insertIncident,
   insertRequestLogs,
   logCount,
   logIn,
@@ -81,7 +82,7 @@ test("shows the values that known traffic should produce", async ({ page, reques
   const flow = page.getByRole("figure", { name: /^Requests per minute: 15 in the last hour, 3 failed and 3 rate limited/ });
   await expect(flow.locator('[data-mark="failed"]').first()).toBeVisible();
   await expect(flow.locator('[data-mark="limited"]').first()).toBeVisible();
-  await expect(flow.getByTestId("flow-readout")).toContainText(/Passed\s*9.*Limited\s*3.*Failed\s*3.*Anomalies\s*0/);
+  await expect(flow.getByTestId("flow-readout")).toContainText(/Passed\s*9.*Limited\s*3.*Failed\s*3.*Incidents started\s*0/);
   await expect(page.getByRole("figure", { name: /^Latency percentiles/ })).toContainText(" ms");
   await expect(page.getByText("Gateway latency of upstream requests")).toBeVisible();
 
@@ -150,22 +151,24 @@ test("the flow is read by keyboard, and its figures open the requests behind the
     ...Array.from({ length: 5 }, () => ({ age: "3 hours", route: "/late" })),
     { age: "10 hours" },
   ]);
+  // Two flagged requests, and one incident: the chart marks what broke, not each request.
+  await postAlert(request, tenantId);
   await postAlert(request, tenantId);
 
   await page.goto("/overview");
   const flow = page.getByRole("figure", { name: /^Requests per hour/ });
   const readout = flow.getByTestId("flow-readout");
   await expect(readout).toContainText("The last 24 hours");
-  await expect(readout).toContainText(/Anomalies\s*1/);
+  await expect(readout).toContainText(/Incidents started\s*1/);
   await expect(flow.locator('[data-mark="marker"]')).toHaveCount(1);
 
   const slider = flow.getByRole("slider", { name: "Choose a time" });
   await slider.focus();
   await expect(slider).toHaveAttribute("aria-valuetext", /no time chosen/);
   await page.keyboard.press("End");
-  await expect(slider).toHaveAttribute("aria-valuetext", /0 failed, 1 anomalies/);
+  await expect(slider).toHaveAttribute("aria-valuetext", /0 failed, 1 incidents started/);
   for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowLeft");
-  await expect(slider).toHaveAttribute("aria-valuetext", /5 passed, 0 limited, 1 failed, 0 anomalies/);
+  await expect(slider).toHaveAttribute("aria-valuetext", /5 passed, 0 limited, 1 failed, 0 incidents started/);
   await expect(readout).toContainText(/Failed\s*1/);
 
   await readout.getByRole("link", { name: /Failed/ }).click();
@@ -181,6 +184,8 @@ test.describe("the health statement", () => {
     lastRequestAt,
     hasProxied: true,
     openAnomalies: 0,
+    activeIncidents: 0,
+    incidents: [],
   });
 
   test("calls traffic healthy only with enough of it to know", () => {
@@ -202,6 +207,59 @@ test.describe("the health statement", () => {
     expect(judgeTraffic(pulse({ requests: 100, failed: 6, worstRoute: { routePrefix: "/pay", failed: 6 } })).detail).toContain(
       "all on /pay",
     );
+  });
+
+  test("is never healthy while an incident is active", () => {
+    const failing = (status: Incident["status"]) =>
+      ({
+        id: "1", signal: "error_rate", routePrefix: "/Orders", status, detector: "window",
+        statistic: "share", baseline: 0.004, threshold: 0.02, observed: 0.3, peak: 0.4, eventCount: 0,
+      }) as Incident;
+    const healthy = pulse({ requests: 1000 });
+    const busy = (incidents: Incident[], activeIncidents = incidents.length, traffic = healthy) =>
+      judgeHealth({ ...traffic, incidents, activeIncidents });
+    expect(judgeHealth(healthy)).toEqual(judgeTraffic(healthy));
+
+    const title = "/Orders is failing far more than usual";
+    expect(busy([failing("open")])).toMatchObject({ tone: "bad", title });
+    // Someone is on it, but it is still not healthy.
+    expect(busy([failing("acknowledged")])).toMatchObject({ tone: "warn", title });
+    expect(busy([failing("open"), failing("acknowledged")])).toMatchObject({ tone: "bad", title: "2 incidents are active" });
+    expect(busy([failing("acknowledged"), failing("acknowledged")])).toMatchObject({ tone: "warn" });
+    // Only three are sent, so whether the others were acknowledged is not known.
+    expect(busy([failing("acknowledged")], 4)).toMatchObject({ tone: "bad", title: "4 incidents are active" });
+    expect(busy([failing("open")], 0).tone).toBe("bad");
+    // Bad traffic stays bad, and an incident without traffic is still an incident.
+    expect(busy([failing("acknowledged")], 1, pulse({ requests: 100, failed: 50 })).tone).toBe("bad");
+    expect(busy([failing("open")], 1, pulse({}))).toMatchObject({ tone: "bad", title });
+    // The figures of the traffic stay, as evidence.
+    expect(busy([failing("open")]).detail).toBe(judgeTraffic(healthy).detail);
+    // A gateway from before these fields.
+    const older = { ...healthy, activeIncidents: undefined, incidents: undefined } as unknown as Pulse;
+    expect(judgeHealth(older)).toEqual(judgeTraffic(healthy));
+  });
+
+  test("names the active incidents, links to each, and counts the rest", async ({ page, request }) => {
+    await logIn(page, await signUp(request, "named"));
+    const tenantId = await tenantIdOf(page);
+    await insertRequestLogs(tenantId, Array.from({ length: 30 }, () => ({ age: "2 minutes" })));
+    const incident = (route: string, started: string) =>
+      insertIncident(tenantId, { signal: "error_rate", statistic: "share", numbers: [0, 0.02, 0.5, 0.5], route, started });
+    await incident("/one", "40 minutes");
+    await page.goto("/overview");
+    const health = page.getByTestId("health");
+    await expect(health).toHaveAttribute("data-tone", "bad");
+    await expect(health.getByRole("heading")).toHaveText("/one is failing far more than usual");
+    await expect(health).toContainText("30 requests in the last 15 minutes");
+    await expect(health).not.toContainText("healthy");
+
+    for (const route of ["/two", "/three", "/four", "/five"]) await incident(route, "10 minutes");
+    await page.reload();
+    await expect(health.getByRole("heading")).toHaveText("5 incidents are active");
+    await expect(health.getByRole("listitem")).toHaveCount(3);
+    await expect(health.getByRole("list", { name: "Active incidents" })).not.toContainText("/one");
+    await health.getByRole("link", { name: "See 2 more incidents" }).click();
+    await expect(page.getByTestId("incident-row")).toHaveCount(5);
   });
 
   test.describe("when it cannot be known", () => {
@@ -267,10 +325,10 @@ test.describe("when a refresh fails", () => {
     await expect(banner).toHaveCount(0, { timeout: 30_000 });
 
     await page.goto("/anomalies");
-    await expect(page.getByTestId("anomaly-row")).toHaveCount(1);
-    await page.route("**/anomalies?*", fail);
+    await expect(page.getByTestId("incident-row")).toHaveCount(1);
+    await page.route("**/incidents?*", fail);
     await expect(banner).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("anomaly-row")).toHaveCount(1);
+    await expect(page.getByTestId("incident-row")).toHaveCount(1);
   });
 
   test("the account area says so if /auth/me fails", async ({ page, request }) => {

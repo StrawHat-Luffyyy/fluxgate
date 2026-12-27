@@ -15,7 +15,7 @@ import type { LoggedRequest } from "@/lib/types";
 
 const MINUTE = 60_000;
 
-export function RequestStatus({ request }: { request: LoggedRequest }) {
+export function RequestStatus({ request }: { request: Pick<LoggedRequest, "statusCode" | "rateLimited"> }) {
   const { statusCode, rateLimited } = request;
   if (rateLimited) return <Badge tone="warn">{statusCode} Limited</Badge>;
   if (statusCode >= 500) return <Badge tone="bad">{statusCode} Failed</Badge>;

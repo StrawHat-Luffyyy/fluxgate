@@ -119,7 +119,7 @@ It is a tool people open while worried. It uses standard controls in standard pl
 Cool near-neutrals carry the interface, and colour always means something.
 
 ### Primary
-- **Gate Ink** (primary): primary buttons, the mark's posts, anomaly posts in the flow. Inverts to near-white in the dark theme.
+- **Gate Ink** (primary): primary buttons, the mark's posts, incident posts in the flow, and the bars that show how far an incident is from usual. Inverts to near-white in the dark theme.
 
 ### Secondary
 - **Signal Blue** (accent): selection, focus rings and links in text.
@@ -146,6 +146,7 @@ Cool near-neutrals carry the interface, and colour always means something.
 **Character:** One plain, technical sans, with hierarchy from weight and a few fixed sizes.
 
 ### Hierarchy
+- **Display** (600, `text-3xl`, and `text-5xl` from 640 px): the landing page's headline only. Its section titles are `text-2xl`, and `text-3xl` from 640 px.
 - **Statement** (600, 1.5rem): the one sentence that leads the overview. Once per page at most.
 - **Headline** (600, 1.25rem): page titles.
 - **Title** (600, 0.8125rem): panel titles.
@@ -184,14 +185,14 @@ A surface with a one-pixel line around it and a title row. Tables run to the pan
 Outlined, with the label above and the hint or error below. The error replaces the hint and is tied to the field.
 
 ### Navigation
-Grouped links with an icon and a label. The current page has a tinted background and medium weight. A count beside Anomalies appears only while something is open.
+Grouped links with an icon and a label. The current page has a tinted background and medium weight. A count beside Anomalies appears only while an incident is active.
 
 ### The flow (signature)
 `components/flow.tsx`. Traffic over time as the mark draws it:
 
 - **Above the baseline**, a blue line with a faint wash: requests that passed.
 - **Below the baseline**, bars that hang: failed in red against the baseline, limited in amber beneath it. A healthy period has nothing below the line, which can be seen without reading anything.
-- **Ink posts** standing on the line, with a gap around them, as in the mark: times when an anomaly was detected.
+- **Ink posts** standing on the line, with a gap around them, as in the mark: times when an incident started.
 - **Dotted ends**: the first and last points cover less time than the others, so a solid line would look like traffic falling away.
 - **One scale**, above and below. A count above zero is always drawn at least 3 px tall, so one failure among ten thousand requests can be seen. The figures beside it are exact.
 - **The legend is the readout.** It shows totals until a time is chosen with the pointer, a tap or the arrow keys, and then that time's own figures. Each figure links to the requests behind it. There is no floating tooltip to cover the data or run off a phone.
@@ -199,7 +200,7 @@ Grouped links with an icon and a label. The current page has a tinted background
 `FlowBar` is the same three outcomes as one thin bar, for a table row. Both take plain numbers and know nothing about where they came from, so that incidents and the landing page can use them.
 
 ### The health statement
-`app/(app)/overview/health-statement.tsx`, with its rules in `lib/health.ts`. One sentence about the last 15 minutes, whatever range the charts show, with the evidence under it and a link to the failing requests. It has four tones, and "unknown" is one of them: no traffic, fewer than 20 requests, or figures that did not load. The thresholds are written on the page.
+`app/(app)/overview/health-statement.tsx`, with its rules in `lib/health.ts`. One sentence about the last 15 minutes, whatever range the charts show, with the evidence under it and a link to the failing requests. It has four tones, and "unknown" is one of them: no traffic, fewer than 20 requests, or figures that did not load. The thresholds are written on the page. While an incident is active the sentence is about that instead, and names up to three, each with a link to its own page.
 
 ### Status in rows
 A request's status is plain text on grey unless it failed or was limited. Most rows are fine, so colour on them would hide the ones that are not.

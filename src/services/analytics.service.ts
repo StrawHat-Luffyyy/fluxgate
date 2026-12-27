@@ -36,8 +36,8 @@ const percentile = (fraction: number) => {
 };
 
 /**
- * Every number here is an aggregate of real rows in request_logs and anomalies, and the
- * tenant filter is in each part of each query.
+ * Every number here is an aggregate of real rows in request_logs, anomalies and incidents,
+ * and the tenant filter is in each part of each query.
  *
  * Whole hours are read from the hourly rollups, because a busy tenant has millions of rows
  * in 7 days. The part of an hour at the start of the range, and all of the 1h range, are
@@ -52,7 +52,7 @@ const queryOverview = async (tenantId: string, range: AnalyticsRange) => {
     range === "1h"
       ? sql`'infinity'::timestamptz`
       : sql`${new Date(Math.ceil(start / HOUR_MS) * HOUR_MS).toISOString()}::timestamptz`;
-  const bucketOf = (time: "hour" | "created_at" | "detected_at") =>
+  const bucketOf = (time: "hour" | "created_at" | "detected_at" | "started_at") =>
     sql`date_bin(${bucketMs} * interval '1 millisecond', ${sql.identifier(time)}, 'epoch'::timestamptz)`;
   const rollups = sql`where tenant_id = ${tenantId} and hour >= ${rolledUpFrom}`;
   const logs = sql`
@@ -61,7 +61,7 @@ const queryOverview = async (tenantId: string, range: AnalyticsRange) => {
 
   // One transaction, so one connection, with settings that are local to it because
   // connection poolers refuse them at startup.
-  const [groups, anomalyBuckets, consumers] = await analyticsDb.transaction(async (db) => {
+  const [groups, anomalyBuckets, incidentBuckets, consumers] = await analyticsDb.transaction(async (db) => {
     // Compiling takes longer than these queries do, and with the default work_mem a busy
     // tenant's 7 days are sorted on disk. This pool has two connections, so 32 MB is safe.
     await db.execute(sql`
@@ -118,6 +118,12 @@ const queryOverview = async (tenantId: string, range: AnalyticsRange) => {
         group by 1
       `),
       await db.execute(sql`
+        select ${bucketOf("started_at")} as bucket, count(*) as total
+        from incidents
+        where tenant_id = ${tenantId} and started_at >= ${since}
+        group by 1
+      `),
+      await db.execute(sql`
         with cells as (
           select api_key_id, requests, rate_limited from request_key_rollups ${rollups}
           union all
@@ -140,6 +146,7 @@ const queryOverview = async (tenantId: string, range: AnalyticsRange) => {
   const byTime = (rows: Row[]) => new Map(rows.map((row) => [new Date(row.bucket as string).getTime(), row]));
   const requestsAt = byTime(groups.filter((row) => row.is_bucket));
   const anomaliesAt = byTime(anomalyBuckets);
+  const incidentsAt = byTime(incidentBuckets);
   const sumOf = (rows: Row[], column: string) => rows.reduce((sum, row) => sum + num(row[column]), 0);
 
   // Every bucket is listed, so that charts show a gap as zero traffic.
@@ -171,6 +178,8 @@ const queryOverview = async (tenantId: string, range: AnalyticsRange) => {
         p95LatencyMs: numOrNull(row?.p95),
         p99LatencyMs: numOrNull(row?.p99),
         anomalies: num(anomaliesAt.get(time)?.total),
+        // Those that started then, so that adding up the buckets counts each once.
+        incidentsStarted: num(incidentsAt.get(time)?.total),
       };
     }),
     topRoutes: groups

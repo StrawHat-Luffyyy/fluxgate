@@ -65,7 +65,7 @@ test("the command palette reaches pages, forms, routes and a single request by k
   await expect(page.getByRole("dialog")).toContainText("Create API key");
 });
 
-test("the navigation counts open anomalies, and the count follows triage", async ({ page, request }) => {
+test("the navigation counts active incidents, and the count follows triage", async ({ page, request }) => {
   await logIn(page, await signUp(request, "count"));
   const tenantId = await tenantIdOf(page);
   // With traffic, so that the page polls slowly and the count cannot follow by chance.
@@ -73,14 +73,21 @@ test("the navigation counts open anomalies, and the count follows triage", async
   await page.goto("/anomalies");
   const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Anomalies/ });
   await expect(link).toHaveAccessibleName("Anomalies");
+  // Three flagged requests of one kind are one problem.
   for (let i = 0; i < 3; i += 1) await postAlert(request, tenantId);
+  await postAlert(request, tenantId, { topFeature: "requestByteSize", topFeatureValue: 8_388_608 });
   await page.reload();
-  await expect(link).toHaveAccessibleName(/3 open/);
+  await expect(link).toHaveAccessibleName(/2 active/);
 
-  const row = page.getByTestId("anomaly-row").first();
-  await row.getByRole("button").first().click();
-  await row.getByRole("button", { name: "Resolve" }).click();
-  await expect(link).toHaveAccessibleName(/2 open/, { timeout: 5_000 });
+  await page.getByTestId("incident-row").first().getByRole("link").click();
+  await expect(link).toHaveAttribute("aria-current", "true");
+  // Someone is working on it, and it is still going on.
+  await page.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(page.getByRole("button", { name: "Acknowledge" })).toHaveCount(0);
+  await expect(link).toHaveAccessibleName(/2 active/);
+  await page.getByRole("button", { name: "Resolve" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Resolve" }).click();
+  await expect(link).toHaveAccessibleName(/1 active/, { timeout: 5_000 });
 });
 
 test("activity shows admins who did what, and tells a viewer why it does not", async ({ page, request, browser }) => {

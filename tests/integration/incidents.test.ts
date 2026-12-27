@@ -399,6 +399,28 @@ describe("the incident API", () => {
     expect(requests.map((row: { requestId: string }) => row.requestId)).toEqual([slow.requestId]);
   });
 
+  it("compares with thresholds that are not whole numbers, as computed ones are", async () => {
+    const slow = log(1, { statusCode: 200, latencyMs: 901 });
+    const large = log(1, { statusCode: 200, routePrefix: "/upload", requestBytes: 2_000_000 });
+    await db.insert(requestLogs).values([
+      slow,
+      large,
+      log(1, { statusCode: 200, latencyMs: 900 }),
+      log(1, { statusCode: 200, routePrefix: "/upload", requestBytes: 1_000_000 }),
+    ]);
+    await accept(
+      report(3, { statistic: "p50" }, { signal: "latency", baseline: 50, threshold: 900.5 }),
+      evidence({ threshold: 1_000_000.5 }),
+    );
+    for (const { id, signal } of await all()) {
+      const { requests } = await read(`/incidents/${id}/requests`);
+      expect(requests.map((row: { requestId: string }) => row.requestId), signal).toEqual([
+        (signal === "latency" ? slow : large).requestId,
+      ]);
+    }
+    expect(await all()).toHaveLength(2);
+  });
+
   it("finds the requests that an older consumer named", async () => {
     const named = log(0, { requestBytes: 5_000_000, createdAt: new Date() });
     await db.insert(requestLogs).values([named, log(0, { requestBytes: 5_000_000, createdAt: new Date() })]);
@@ -451,6 +473,65 @@ describe("the incident API", () => {
     await read(`/incidents/${id}/requests`, viewer);
     expect((await viewer.request("PATCH", `/incidents/${id}`, { status: "resolved" })).status).toBe(403);
     expect((await app.request("/incidents")).status).toBe(401);
+  });
+
+  it("gives the pulse what is active, newest first, and follows a change at once", async () => {
+    const other = await createTenant("Other");
+    const pulse = async (session = tenant) => {
+      const { activeIncidents, incidents: rows } = await read("/requests/pulse", session);
+      return [activeIncidents, rows.map((row: { routePrefix: string }) => row.routePrefix)];
+    };
+    expect(await pulse()).toEqual([0, []]);
+
+    const began = (routePrefix: string, minute: number) =>
+      report(8, { startedAt: iso(start + minute * MINUTE) }, { routePrefix });
+    await accept(began("/b", 1), began("/d", 3), began("/a", 0), began("/c", 2));
+    expect(await pulse()).toEqual([4, ["/d", "/c", "/b"]]);
+    expect(await pulse(other)).toEqual([0, []]);
+
+    const idOf = async (routePrefix: string) =>
+      (await read(`/incidents?routePrefix=${routePrefix}`)).incidents[0].id as string;
+    await tenant.request("PATCH", `/incidents/${await idOf("/c")}`, { status: "acknowledged" });
+    await tenant.request("PATCH", `/incidents/${await idOf("/d")}`, { status: "resolved" });
+    expect(await pulse()).toEqual([3, ["/c", "/b", "/a"]]);
+  });
+
+  it("marks on the overview when incidents started, resolved or not, and only the tenant's", async () => {
+    const other = await createTenant("Other");
+    await accept(
+      report(3),
+      resolved(20),
+      evidence({ occurredAt: iso(start) }),
+      report(9, { startedAt: iso(start + 5 * MINUTE) }, { routePrefix: "/users" }),
+      report(3, { startedAt: iso(start - 60 * MINUTE) }, { routePrefix: "/before-the-range" }),
+      report(3, {}, { tenantId: other.tenantId }),
+    );
+    const { timeSeries } = await read("/analytics/overview?range=1h");
+    const marked = timeSeries
+      .filter((bucket: { incidentsStarted: number }) => bucket.incidentsStarted > 0)
+      .map((bucket: { time: string; incidentsStarted: number }) => [bucket.time, bucket.incidentsStarted]);
+    expect(marked).toEqual([
+      [iso(start), 2],
+      [iso(start + 5 * MINUTE), 1],
+    ]);
+  });
+
+  it("lists the flagged requests of one incident, or those from before incidents", async () => {
+    const [first, second, old] = [evidence(), evidence(), evidence({ routePrefix: "/old" })];
+    await accept(first, second, old, evidence({ routePrefix: "/other" }));
+    await db.update(anomalies).set({ incidentId: null }).where(eq(anomalies.requestId, old.requestId));
+
+    const flagged = async (query: string, session = tenant) =>
+      (await read(`/anomalies?${query}`, session)).anomalies.map((row: { requestId: string }) => row.requestId);
+    const { id } = (await read("/incidents?routePrefix=/upload")).incidents[0];
+    expect((await flagged(`incidentId=${id}`)).sort()).toEqual([first.requestId, second.requestId].sort());
+    expect(await flagged("incidentId=none")).toEqual([old.requestId]);
+    expect(await flagged("")).toHaveLength(4);
+    expect((await tenant.request("GET", "/anomalies?incidentId=nope")).status).toBe(400);
+
+    const other = await createTenant("Other");
+    expect(await flagged(`incidentId=${id}`, other)).toEqual([]);
+    expect(await flagged("incidentId=none", other)).toEqual([]);
   });
 
   it("does not put a person's email in a webhook", async () => {

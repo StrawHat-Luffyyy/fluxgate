@@ -4,6 +4,7 @@ import {
   expect,
   FOREST_MESSAGE,
   GATEWAY_URL,
+  insertIncident,
   insertRequestLogs,
   joinTeam,
   logIn,
@@ -13,6 +14,7 @@ import {
   test,
   uniqueEmail,
   withDb,
+  type IncidentRow,
 } from "./support";
 
 const PAGES = [
@@ -56,7 +58,17 @@ async function seedWorkspace(page: Page) {
   await page.request.post(`${GATEWAY_URL}/team/invites`, {
     data: { email: uniqueEmail("pending"), role: "viewer" },
   });
-  await postAlert(page.request, tenantId);
+  await postAlert(page.request, tenantId, { routePrefix: "/orders" });
+  const failing = { signal: "error_rate", statistic: "share", numbers: [0.004, 0.02, 0.312, 0.45] } satisfies Partial<IncidentRow>;
+  await insertIncident(tenantId, { ...failing, acknowledgedBy: "someone-with-a-long-address@engineering.example.com" });
+  await insertIncident(tenantId, { ...failing, route: "/a-very-long-route-prefix-that-has-no-place-to-break-on-a-phone", started: "2 hours", ended: "1 hour" });
+  await insertIncident(tenantId, { ...failing, signal: "a_signal_with_a_long_name_that_this_page_does_not_know", statistic: "another_long_name_without_a_unit", started: "2 days", ended: "1 day", resolution: "quiet" });
+  // One of the flagged requests is from before incidents.
+  await postAlert(page.request, tenantId, { topFeature: "requestByteSize", topFeatureValue: 8_388_608 });
+  await withDb(async (sql) => {
+    await sql`update anomalies set incident_id = null where tenant_id = ${tenantId} and top_feature = 'requestByteSize'`;
+    await sql`delete from incidents where tenant_id = ${tenantId} and statistic = 'requestByteSize'`;
+  });
   await insertRequestLogs(tenantId, [
     { age: "2 minutes", route: "/orders" },
     { age: "3 minutes", route: "/orders", status: 503 },
@@ -66,7 +78,13 @@ async function seedWorkspace(page: Page) {
 }
 
 /** States that a page only shows after something is opened. */
-const OPENED: { name: string; path: string; open: (page: Page) => Promise<void> }[] = [
+interface OpenedState {
+  name: string;
+  path: string;
+  open: (page: Page) => Promise<void>;
+}
+
+const OPENED: OpenedState[] = [
   {
     name: "request details",
     path: "/requests",
@@ -130,6 +148,52 @@ OPENED.push(
   }),
 );
 
+const INCIDENTS_OPENED: OpenedState[] = [
+  {
+    name: "active incident with affected requests",
+    path: "/anomalies",
+    open: async (page) => {
+      await page.getByRole("link", { name: "/orders is failing far more than usual" }).click();
+      await expect(page.getByTestId("affected-request")).toHaveCount(1);
+    },
+  },
+  {
+    name: "resolving an incident",
+    path: "/anomalies",
+    open: async (page) => {
+      await page.getByRole("link", { name: "/orders is failing far more than usual" }).click();
+      await page.getByRole("button", { name: "Resolve" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  {
+    name: "incident with model details",
+    path: "/anomalies",
+    open: async (page) => {
+      await page.getByRole("link", { name: "/orders had a request that took far longer than usual" }).click();
+      await page.getByText("Model details").click();
+      await expect(page.getByRole("list", { name: "SHAP attribution by feature" })).toBeVisible();
+    },
+  },
+  {
+    name: "resolved incident with long names",
+    path: "/anomalies",
+    open: async (page) => {
+      await page.getByRole("link", { name: /unusual a signal with a long name/ }).click();
+      await expect(page.getByRole("heading", { name: "What to look at next" })).toBeVisible();
+    },
+  },
+  {
+    name: "flagged requests from before incidents",
+    path: "/anomalies",
+    open: async (page) => {
+      await page.getByText("Flagged requests from before incidents").click();
+      await page.getByTestId("anomaly-row").getByRole("button").first().click();
+      await expect(page.getByRole("list", { name: "SHAP attribution by feature" })).toBeVisible();
+    },
+  },
+];
+
 const seriousViolations = async (page: Page, where: string) => {
   const results = await new AxeBuilder({ page }).analyze();
   return results.violations
@@ -172,10 +236,15 @@ test("a viewer sees the data but is offered no action the API would refuse", asy
   await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
 
   await page.goto("/anomalies");
+  await page.getByText("Flagged requests from before incidents").click();
+  await expect(page.getByText("Read-only: an admin can change this")).toBeVisible();
   const row = page.getByTestId("anomaly-row");
   await row.getByRole("button", { name: FOREST_MESSAGE }).click();
   await expect(row.getByRole("list", { name: "SHAP attribution by feature" })).toBeVisible();
   await expect(row.getByRole("button", { name: /Acknowledge|Resolve|Reopen/ })).toHaveCount(0);
+  await page.getByRole("link", { name: "/orders is failing far more than usual" }).click();
+  await expect(page.getByText("Read-only: an admin can change this")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Acknowledge|Resolve/ })).toHaveCount(0);
 
   await page.goto("/webhooks");
   await expect(page.getByTestId("endpoint-row")).toBeVisible();
@@ -288,6 +357,20 @@ test("no serious accessibility violations on any page, in either theme", async (
   }
 });
 
+test("no serious accessibility violations in an incident, in either theme", async ({ page, request }) => {
+  await logIn(page, await signUp(request, "axeincident"));
+  await seedWorkspace(page);
+  for (const theme of ["light", "dark"]) {
+    await page.addInitScript((value) => localStorage.setItem("fluxgate-theme", value), theme);
+    for (const { name, path, open } of INCIDENTS_OPENED) {
+      await page.goto(path);
+      await open(page);
+      await page.waitForTimeout(300);
+      expect(await seriousViolations(page, `${name} [${theme}]`)).toEqual([]);
+    }
+  }
+});
+
 test("a workspace being set up has no serious violations either", async ({ page, request }) => {
   await logIn(page, await signUp(request, "axesetup"));
   for (const theme of ["light", "dark"]) {
@@ -322,7 +405,7 @@ test("on a phone, nothing overflows and every control is at least 44 px", async 
         // link is stretched over the row, and the row is checked instead.
         const inSentence = control.matches("p a, li span a, td a") && getComputedStyle(control).display === "inline";
         if (hidden || inSentence) continue;
-        const row = control.closest("[data-testid=request-row]");
+        const row = control.closest("[data-testid=request-row], [data-testid=incident-row]");
         // Likewise a radio inside its label, where a tap anywhere on the label selects it.
         const area = (row && control.tagName === "A" ? row : control.matches("[type=radio]") && control.closest("label")) || control;
         const target = area.getBoundingClientRect();
@@ -342,7 +425,7 @@ test("on a phone, nothing overflows and every control is at least 44 px", async 
     await page.waitForLoadState("networkidle");
     await check(path);
   }
-  for (const { name, path, open } of OPENED) {
+  for (const { name, path, open } of [...OPENED, ...INCIDENTS_OPENED]) {
     await page.goto(path);
     await open(page);
     await check(name);

@@ -2661,7 +2661,7 @@
         ],
         "operationId": "getRequestsPulse",
         "summary": "What is happening now",
-        "description": "Minimum role: viewer (admin also allowed). The last 15 minutes, whatever range a page shows. Traffic is cached for 5 seconds, and the anomaly count is not.",
+        "description": "Minimum role: viewer (admin also allowed). The last 15 minutes, whatever range a page shows. Traffic is cached for 5 seconds, and what it says about incidents and anomalies is not.",
         "security": [
           {
             "sessionCookie": []
@@ -2680,7 +2680,9 @@
                     "recent",
                     "lastRequestAt",
                     "hasProxied",
-                    "openAnomalies"
+                    "openAnomalies",
+                    "activeIncidents",
+                    "incidents"
                   ],
                   "properties": {
                     "windowMinutes": {
@@ -2747,7 +2749,20 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 100,
-                      "description": "Counted up to 100."
+                      "description": "Flagged requests that nobody has triaged. Counted up to 100."
+                    },
+                    "activeIncidents": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Open and acknowledged incidents, whenever they started."
+                    },
+                    "incidents": {
+                      "type": "array",
+                      "maxItems": 3,
+                      "description": "The active incidents that started last.",
+                      "items": {
+                        "$ref": "#/components/schemas/Incident"
+                      }
                     }
                   }
                 }
@@ -3145,6 +3160,22 @@
             "schema": {
               "$ref": "#/components/schemas/AnomalyStatus"
             }
+          },
+          {
+            "name": "incidentId",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "none"
+                }
+              ]
+            },
+            "description": "Only the evidence of this incident. none gives anomalies from before incidents, which have none."
           },
           {
             "name": "cursor",
@@ -6831,7 +6862,8 @@
                 "p50LatencyMs",
                 "p95LatencyMs",
                 "p99LatencyMs",
-                "anomalies"
+                "anomalies",
+                "incidentsStarted"
               ],
               "properties": {
                 "time": {
@@ -6867,6 +6899,10 @@
                 },
                 "anomalies": {
                   "type": "integer"
+                },
+                "incidentsStarted": {
+                  "type": "integer",
+                  "description": "Incidents that started in this bucket."
                 }
               }
             }

@@ -124,6 +124,7 @@ export interface LogRow {
   limited?: boolean;
   proxied?: boolean;
   apiKeyId?: string;
+  requestBytes?: number;
 }
 
 /** Real rows, with timestamps no live request could have. Returns their ids, in order. */
@@ -135,7 +136,7 @@ export async function insertRequestLogs(tenantId: string, rows: LogRow[]): Promi
         request_id, tenant_id, api_key_id, method, route_prefix, status_code, latency_ms,
         request_bytes, response_bytes, rate_limited, upstream_called, created_at
       )
-      select id::uuid, ${tenantId}::uuid, key::uuid, method, route, status, latency, 0, 100, limited::boolean, proxied::boolean, now() - age::interval
+      select id::uuid, ${tenantId}::uuid, key::uuid, method, route, status, latency, bytes, 100, limited::boolean, proxied::boolean, now() - age::interval
       from unnest(
         ${ids}::text[],
         ${rows.map((row) => row.apiKeyId ?? randomUUID())}::text[],
@@ -145,11 +146,53 @@ export async function insertRequestLogs(tenantId: string, rows: LogRow[]): Promi
         ${rows.map((row) => row.latencyMs ?? 50)}::int[],
         ${rows.map((row) => String(row.limited ?? false))}::text[],
         ${rows.map((row) => String(row.proxied ?? !row.limited))}::text[],
-        ${rows.map((row) => row.age)}::text[]
-      ) as t (id, key, method, route, status, latency, limited, proxied, age)`,
+        ${rows.map((row) => row.age)}::text[],
+        ${rows.map((row) => row.requestBytes ?? 0)}::int[]
+      ) as t (id, key, method, route, status, latency, limited, proxied, age, bytes)`,
   );
   return ids;
 }
+
+export interface IncidentRow {
+  signal: string;
+  statistic: string;
+  /** Usual, reported from, latest and worst. */
+  numbers: [baseline: number | null, threshold: number | null, observed: number, peak: number];
+  route?: string;
+  detector?: string;
+  summary?: string;
+  eventCount?: number;
+  requestIds?: string[];
+  /** Postgres intervals before now. With an end it is resolved. */
+  started?: string;
+  ended?: string;
+  resolution?: string;
+  resolvedBy?: string;
+  acknowledgedBy?: string;
+}
+
+/** For incidents of last month, or with names that the gateway would not accept. */
+export const insertIncident = (tenantId: string, row: IncidentRow): Promise<string> =>
+  withDb(async (sql) => {
+    const { started = "20 minutes", ended = null, acknowledgedBy = null } = row;
+    const [baseline, threshold, observed, peak] = row.numbers;
+    const status = ended ? "resolved" : acknowledgedBy ? "acknowledged" : "open";
+    const [{ id }] = await sql`
+      insert into incidents (
+        tenant_id, route_prefix, signal, status, detector, summary, statistic, baseline, threshold,
+        observed, peak, event_count, request_ids, started_at, last_seen_at, ended_at, expires_at,
+        resolution, resolved_at, resolved_by, acknowledged_at, acknowledged_by
+      ) values (
+        ${tenantId}, ${row.route ?? "/orders"}, ${row.signal}, ${status}, ${row.detector ?? "window"},
+        ${row.summary ?? "What the detector said"}, ${row.statistic}, ${baseline}, ${threshold},
+        ${observed}, ${peak}, ${row.eventCount ?? 0}, ${sql.json(row.requestIds ?? [])},
+        now() - ${started}::interval, now() - ${ended ?? "0 minutes"}::interval, now() - ${ended}::interval,
+        now() + interval '1 day', ${row.resolution ?? (ended ? "recovered" : null)},
+        now() - ${ended}::interval, ${row.resolvedBy ?? null},
+        ${acknowledgedBy ? sql`now()` : null}, ${acknowledgedBy}
+      ) returning id`;
+    return id as string;
+  });
 
 export const logCount = (tenantId: string) =>
   withDb(async (sql) => {

@@ -4,16 +4,18 @@ import { AlertCircle, CheckCircle2, CircleHelp, TriangleAlert, type LucideIcon }
 import Link from "next/link";
 import { Skeleton } from "@/components/ui/primitives";
 import { errorMessage } from "@/lib/api";
+import { formatCount } from "@/lib/format";
 import {
   DEGRADED_SHARE,
   dependencyWarnings,
   FAILING_SHARE,
-  judgeTraffic,
+  judgeHealth,
   LIMITED_SHARE,
   MIN_REQUESTS_TO_JUDGE,
   type Health,
   type HealthTone,
 } from "@/lib/health";
+import { describeIncident, incidentPeriod } from "@/lib/incidents";
 import { useHealth, usePulse } from "@/lib/queries";
 import { requestsHref } from "@/lib/request-filters";
 
@@ -38,14 +40,14 @@ export function HealthStatement() {
 
   let health: Health;
   if (pulse.data && !pulse.error) {
-    health = judgeTraffic(pulse.data);
+    health = judgeHealth(pulse.data);
   } else if (pulse.error) {
-    const last = pulse.data && judgeTraffic(pulse.data);
+    const last = pulse.data && judgeHealth(pulse.data);
     health = {
       tone: "unknown",
       title: "Health unknown",
       detail: `The latest figures could not be loaded: ${errorMessage(pulse.error)}${
-        last ? ` At ${new Date(pulse.dataUpdatedAt).toLocaleTimeString()} it was: ${last.title.toLowerCase()}.` : ""
+        last ? ` At ${new Date(pulse.dataUpdatedAt).toLocaleTimeString()} it was: ${last.title.charAt(0).toLowerCase()}${last.title.slice(1)}.` : ""
       }`,
     };
   } else if (pulse.errorUpdateCount > 0) {
@@ -65,7 +67,9 @@ export function HealthStatement() {
   }
 
   const { icon: Icon, color } = ICONS[health.tone];
-  const open = pulse.error ? 0 : (pulse.data?.openAnomalies ?? 0);
+  // Not while the figures are old: an incident may have ended since.
+  const { incidents = [], activeIncidents = 0 } = (!pulse.error && pulse.data) || {};
+  const more = activeIncidents - incidents.length;
   const warnings = dependencyWarnings(readiness);
   return (
     <section aria-labelledby="health-title" data-testid="health" data-tone={health.tone} className="pb-3">
@@ -75,7 +79,27 @@ export function HealthStatement() {
           <h2 id="health-title" className="text-2xl font-semibold tracking-tight text-balance">
             {health.title}
           </h2>
-          <p className="mt-0.5 max-w-[70ch] text-base text-fg-2">{health.detail}</p>
+          {incidents.length > 0 && (
+            <ul className="mt-1 mb-3 flex flex-col gap-2.5" aria-label="Active incidents">
+              {incidents.map((incident) => {
+                const { title, detail } = describeIncident(incident);
+                return (
+                  <li key={incident.id} className="max-w-[70ch] text-sm">
+                    <Link href={`/anomalies/${incident.id}`} className={`${link} text-base break-words`}>
+                      {/* With one, the heading above already has the sentence. */}
+                      {health.title === title ? "See what is affected" : title}
+                    </Link>
+                    <span className="block break-words text-fg-2">{detail}</span>
+                    <span className="block text-xs text-fg-3">
+                      {incidentPeriod(incident)}
+                      {incident.status === "acknowledged" && " · Acknowledged"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <p className="mt-1 max-w-[70ch] text-base text-fg-2">{health.detail}</p>
           {warnings.map((warning) => (
             <p key={warning} className="mt-1 flex max-w-[70ch] items-start gap-1.5 text-sm text-warn">
               <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -91,17 +115,19 @@ export function HealthStatement() {
                 {health.look === "failed" ? "See failed requests" : "See limited requests"}
               </Link>
             )}
-            {open > 0 && (
-              <Link href="/anomalies" className={link}>
-                {open >= 100 ? "99+" : open} open {open === 1 ? "anomaly" : "anomalies"}
+            {more > 0 && (
+              <Link href="/anomalies?status=active" className={link}>
+                See {formatCount(more)} more {more === 1 ? "incident" : "incidents"}
               </Link>
             )}
             <details className="text-xs text-fg-3">
               <summary className="inline-flex min-h-6 items-center touch:min-h-11">How this is judged</summary>
               <p className="max-w-[60ch] pb-1">
-                From the last 15 minutes, and only with {MIN_REQUESTS_TO_JUDGE} requests or more. It says
-                “some are failing” from {percent(DEGRADED_SHARE)} answered 5xx and “failing” from{" "}
-                {percent(FAILING_SHARE)}. It mentions the rate limit from {percent(LIMITED_SHARE)} turned away.
+                While an incident is active, it says so. An incident compares a route with its own
+                recent traffic. Otherwise it judges the last 15 minutes, and only with{" "}
+                {MIN_REQUESTS_TO_JUDGE} requests or more. It says “some are failing” from{" "}
+                {percent(DEGRADED_SHARE)} answered 5xx and “failing” from {percent(FAILING_SHARE)}. It
+                mentions rate limits from {percent(LIMITED_SHARE)} turned away.
               </p>
             </details>
           </div>
