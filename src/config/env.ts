@@ -36,6 +36,9 @@ const envSchema = z
       .default("postgresql://fluxgate:fluxgate@localhost:5432/fluxgate"),
     REDIS_URL: z.string().url().default("redis://localhost:6379"),
     REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(250),
+    // Pub/sub ignores the database number, so gateways that share a Redis server but not
+    // a database need different channels. The default takes care of that.
+    CACHE_INVALIDATION_CHANNEL: z.string().min(1).optional(),
 
     KAFKA_BROKER: z.string().default("localhost:19092").transform(csv),
     KAFKA_TOPIC: z.string().default("gateway.traffic.logs"),
@@ -53,10 +56,22 @@ const envSchema = z
 
     ALLOW_PRIVATE_TARGETS: z.stringbool().default(false),
     UPSTREAM_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+    // In each gateway process. Any more get 429 until one has finished.
+    MAX_CONCURRENT_REQUESTS_PER_TENANT: z.coerce.number().int().positive().default(512),
+    // How long a client may leave a response unread before the gateway gives up on it.
+    CLIENT_STALL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+    // Must be longer than the idle timeout of a load balancer in front, often 60 s. Otherwise
+    // it can reuse a connection just as the gateway closes it, and answer with a 502.
+    // Node's limit on a whole request, 5 minutes, has to stay the longest of all.
+    KEEP_ALIVE_TIMEOUT_MS: z.coerce.number().int().positive().max(290_000).default(65_000),
 
     WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().positive().default(6),
     WEBHOOK_BACKOFF_MS: z.coerce.number().int().positive().default(2_000),
     WEBHOOK_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
+    // Deliveries being sent at once, across all gateway processes. Each process sends at
+    // most 10, so these keep one slow receiver, or one tenant with several, from using them all.
+    WEBHOOK_ENDPOINT_CONCURRENCY: z.coerce.number().int().positive().default(2),
+    WEBHOOK_TENANT_CONCURRENCY: z.coerce.number().int().positive().default(5),
 
     OTEL_ENABLED: z.stringbool().default(false),
     OTLP_ENDPOINT: z.string().url().default("http://localhost:4318/v1/traces"),
@@ -108,3 +123,6 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 export const cookieSecure = env.COOKIE_SECURE ?? env.NODE_ENV === "production";
+export const invalidationChannel =
+  env.CACHE_INVALIDATION_CHANNEL ??
+  `fluxgate:invalidations:${new URL(env.REDIS_URL).pathname.slice(1) || "0"}`;

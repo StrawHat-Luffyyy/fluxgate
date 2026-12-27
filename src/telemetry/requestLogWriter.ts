@@ -1,27 +1,20 @@
-import { sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { requestLogs } from "../db/schema.js";
 import { createChildLogger } from "../lib/logger.js";
 import { telemetryDropped } from "../monitoring/metrics.js";
 import type { RequestFeatures } from "../proxy/extractor.js";
+import { startRetention, stopRetention } from "./retention.js";
+
+export { RETENTION_DAYS, runRetention } from "./retention.js";
 
 const log = createChildLogger("request-log-writer");
 
 const MAX_BUFFERED = 50_000;
 const MAX_BATCH = 2_000;
 const FLUSH_INTERVAL_MS = 1_000;
-const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
-const RETENTION_BATCH = 10_000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const RETENTION_DAYS = 7;
-export const ANOMALY_RETENTION_DAYS = 90;
-export const DELIVERY_RETENTION_DAYS = 30;
-export const AUDIT_RETENTION_DAYS = 365;
 
 let buffer: RequestFeatures[] = [];
 let flushTimer: NodeJS.Timeout | undefined;
-let retentionTimer: NodeJS.Timeout | undefined;
 let flushing: Promise<void> | undefined;
 
 /**
@@ -127,73 +120,13 @@ export const flushRequestLogs = async () => {
   await scheduledDrain();
 };
 
-const deleteInBatches = async (query: ReturnType<typeof sql>) => {
-  // Small batches keep locks short, so retention cannot stall the writer.
-  for (;;) {
-    const result = (await db.execute(query)) as unknown as { count?: number };
-    if (!result.count) return;
-  }
-};
-
-export const runRetention = async (now = Date.now()) => {
-  const logsBefore = new Date(now - RETENTION_DAYS * DAY_MS).toISOString();
-  const anomaliesBefore = new Date(now - ANOMALY_RETENTION_DAYS * DAY_MS).toISOString();
-  const deliveriesBefore = new Date(now - DELIVERY_RETENTION_DAYS * DAY_MS).toISOString();
-
-  await deleteInBatches(sql`
-    delete from request_logs where request_id in (
-      select request_id from request_logs
-      where created_at < ${logsBefore}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-  await deleteInBatches(sql`
-    delete from anomalies where id in (
-      select id from anomalies
-      where detected_at < ${anomaliesBefore}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-  await deleteInBatches(sql`
-    delete from webhook_deliveries where id in (
-      select id from webhook_deliveries
-      where created_at < ${deliveriesBefore}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-  const auditBefore = new Date(now - AUDIT_RETENTION_DAYS * DAY_MS).toISOString();
-  await deleteInBatches(sql`
-    delete from audit_events where id in (
-      select id from audit_events
-      where created_at < ${auditBefore}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-  // Both are refused once expired, so this only keeps the tables small.
-  const expired = new Date(now).toISOString();
-  await deleteInBatches(sql`
-    delete from sessions where id in (
-      select id from sessions where expires_at < ${expired}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-  await deleteInBatches(sql`
-    delete from account_links where id in (
-      select id from account_links where expires_at < ${expired}::timestamptz limit ${RETENTION_BATCH}
-    )
-  `);
-};
-
-const retentionTick = () =>
-  runRetention().catch((err) => log.warn({ err }, "Retention run failed"));
-
 export const startRequestLogWriter = () => {
   flushTimer = setInterval(() => void scheduledDrain(), FLUSH_INTERVAL_MS);
   flushTimer.unref();
-
-  // Also at startup: an instance restarted more often than hourly would never run it.
-  void retentionTick();
-  retentionTimer = setInterval(() => void retentionTick(), RETENTION_INTERVAL_MS);
-  retentionTimer.unref();
+  startRetention();
 };
 
 export const stopRequestLogWriter = async () => {
   clearInterval(flushTimer);
-  clearInterval(retentionTimer);
-  await flushRequestLogs();
+  await Promise.all([stopRetention(), flushRequestLogs()]);
 };

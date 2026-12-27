@@ -10,13 +10,13 @@ import { FormError, TextField, useFocusFirstInvalid } from "@/components/ui/fiel
 import { EmptyState, ErrorState, PageHeader, Panel, ReadOnlyNote, TableSkeleton } from "@/components/ui/primitives";
 import { CopyIconButton } from "@/components/ui/secret-dialog";
 import { TableWrap } from "@/components/ui/table";
-import { api, API_BASE_URL, ApiError, errorMessage, fieldErrorFrom } from "@/lib/api";
+import { api, ApiError, errorMessage, fieldErrorFrom } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
+import { gatewayUrl } from "@/lib/gateway";
 import { queryKeys, useMe, useRoutes } from "@/lib/queries";
 import type { GatewayRoute } from "@/lib/types";
+import { useCreateDialog } from "@/lib/use-create-dialog";
 import { normalizePathPrefix, validateHttpUrl, validatePathPrefix } from "@/lib/validate";
-
-const gatewayUrl = (prefix: string) => `${API_BASE_URL}/gateway${prefix}`;
 
 function RouteDialog({ route, onClose }: { route?: GatewayRoute; onClose: () => void }) {
   const client = useQueryClient();
@@ -118,7 +118,7 @@ export function RoutesView() {
   const { data: me } = useMe();
   const canEdit = me?.role === "admin";
   const { data: routes, error, isPending, refetch } = useRoutes();
-  const [creating, setCreating] = useState(false);
+  const { creating, setCreating } = useCreateDialog(canEdit);
   const [editing, setEditing] = useState<GatewayRoute>();
   const [deleting, setDeleting] = useState<GatewayRoute>();
 

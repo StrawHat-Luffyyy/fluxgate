@@ -135,15 +135,15 @@ describe("webhook delivery", () => {
 
     const [request] = receiver.requests;
     expect(request.url).toBe("/hook");
-    expect(request.headers["x-fluxgate-event"]).toBe("anomaly.detected");
+    expect(request.headers["x-fluxgate-event"]).toBe("incident.opened");
     expect(
       verifySignature(request.headers["x-fluxgate-signature"] as string, secret, request.body),
     ).toBe(true);
     expect(verifySignature(request.headers["x-fluxgate-signature"] as string, "other", request.body)).toBe(false);
 
-    const parsed = JSON.parse(request.body) as { type: string; data: { topFeature: string } };
-    expect(parsed.type).toBe("anomaly.detected");
-    expect(parsed.data.topFeature).toBe("latencyMs");
+    const parsed = JSON.parse(request.body) as { type: string; data: { signal: string } };
+    expect(parsed.type).toBe("incident.opened");
+    expect(parsed.data.signal).toBe("latency");
   });
 
   it("signs with the old and the new secret after a rotation, until the old one expires", async () => {
@@ -252,7 +252,7 @@ describe("webhook delivery", () => {
       .values({
         tenantId: tenant.tenantId,
         endpointId: endpoint.id,
-        eventType: "anomaly.detected",
+        eventType: "incident.opened",
         payload: {},
       })
       .returning();

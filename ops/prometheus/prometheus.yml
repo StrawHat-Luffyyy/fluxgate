@@ -12,3 +12,7 @@ scrape_configs:
       credentials: demo-only-metrics-token
     static_configs:
       - targets: ["gateway:3000"]
+
+  - job_name: fluxgate-consumer
+    static_configs:
+      - targets: ["ai-service:8090"]

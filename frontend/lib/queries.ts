@@ -8,10 +8,15 @@ import type {
   AnalyticsRange,
   ApiKey,
   GatewayRoute,
+  IncidentDetail,
   Invite,
   Me,
+  PreviousTotals,
+  Pulse,
   RateLimitConfig,
   Readiness,
+  RequestDetail,
+  RouteOutcomes,
   TeamMember,
   WebhookDelivery,
   WebhookEndpoint,
@@ -20,11 +25,18 @@ import type {
 export const queryKeys = {
   me: ["me"] as const,
   overview: (range: AnalyticsRange) => ["overview", range] as const,
+  requests: ["requests"] as const,
+  request: (id: string) => ["requests", "detail", id] as const,
+  pulse: ["requests", "pulse"] as const,
+  previous: (range: AnalyticsRange) => ["requests", "previous", range] as const,
+  routeOutcomes: (range: AnalyticsRange) => ["requests", "routes", range] as const,
+  audit: ["audit"] as const,
   routes: ["routes"] as const,
   keys: ["keys"] as const,
   rateLimit: ["rate-limit"] as const,
   anomalies: ["anomalies"] as const,
-  openAnomaly: ["anomalies", "open-indicator"] as const,
+  incidents: ["incidents"] as const,
+  incident: (id: string) => ["incidents", "detail", id] as const,
   endpoints: ["webhooks", "endpoints"] as const,
   deliveries: ["webhooks", "deliveries"] as const,
   team: ["team"] as const,
@@ -53,15 +65,18 @@ export const useOverview = (range: AnalyticsRange) =>
     placeholderData: keepPreviousData,
   });
 
-export const useRoutes = () =>
+export const useRoutes = (enabled = true) =>
   useQuery({
+    enabled,
     queryKey: queryKeys.routes,
     queryFn: ({ signal }) =>
       api<{ routes: GatewayRoute[] }>("/admin/routes", { signal }).then((r) => r.routes),
   });
 
-export const useKeys = () =>
+export const useKeys = (enabled = true, refetchInterval?: number) =>
   useQuery({
+    enabled,
+    refetchInterval,
     queryKey: queryKeys.keys,
     queryFn: ({ signal }) => api<{ keys: ApiKey[] }>("/keys", { signal }).then((r) => r.keys),
   });
@@ -115,15 +130,47 @@ export const useSessions = () =>
       api<{ sessions: AccountSession[] }>("/auth/sessions", { signal }).then((r) => r.sessions),
   });
 
-/** Only used for the indicator in the navigation: is at least one anomaly open? */
-export const useHasOpenAnomaly = () =>
+/** On every page, for the active incident count and the setup checklist. */
+export const usePulse = () =>
   useQuery({
-    queryKey: queryKeys.openAnomaly,
+    queryKey: queryKeys.pulse,
+    queryFn: ({ signal }) => api<Pulse>("/requests/pulse", { signal }),
+    // Someone setting up is waiting to see their first request arrive.
+    refetchInterval: (query) => (query.state.data?.hasProxied === false ? 3_000 : 15_000),
+  });
+
+export const usePreviousTotals = (range: AnalyticsRange) =>
+  useQuery({
+    queryKey: queryKeys.previous(range),
     queryFn: ({ signal }) =>
-      api<{ anomalies: unknown[] }>("/anomalies?status=open&limit=1", { signal }).then(
-        (r) => r.anomalies.length > 0,
+      api<PreviousTotals>(`/requests/previous?range=${range}`, { signal }).then((r) => r.previous),
+    refetchInterval: 60_000,
+  });
+
+export const useRouteOutcomes = (range: AnalyticsRange) =>
+  useQuery({
+    queryKey: queryKeys.routeOutcomes(range),
+    queryFn: ({ signal }) =>
+      api<{ routes: RouteOutcomes[] }>(`/requests/routes?range=${range}`, { signal }).then(
+        (r) => r.routes,
       ),
-    refetchInterval: 30_000,
+    refetchInterval: 15_000,
+  });
+
+export const useRequest = (id: string) =>
+  useQuery({
+    queryKey: queryKeys.request(id),
+    queryFn: ({ signal }) => api<RequestDetail>(`/requests/${id}`, { signal }),
+  });
+
+export const useIncident = (id: string) =>
+  useQuery({
+    queryKey: queryKeys.incident(id),
+    queryFn: ({ signal }) =>
+      api<{ incident: IncidentDetail }>(`/incidents/${encodeURIComponent(id)}`, { signal }).then((r) => r.incident),
+    // Nothing more is measured once it has ended.
+    refetchInterval: (query) =>
+      query.state.data && query.state.data.status !== "resolved" ? 15_000 : false,
   });
 
 /** /health/ready answers 503 with the same body when not ready, so that is data too. */

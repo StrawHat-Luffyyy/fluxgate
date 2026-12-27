@@ -1,4 +1,4 @@
-import { expect, PASSWORD, signUp, test, uniqueEmail } from "./support";
+import { expect, logIn, PASSWORD, signUp, test, uniqueEmail } from "./support";
 import { FRONTEND_URL } from "./constants";
 
 test.describe("signup and login", () => {
@@ -27,7 +27,7 @@ test.describe("signup and login", () => {
     await expect(page.getByTestId("workspace-name")).toHaveText("Acme Payments");
     await expect(page.getByTestId("identity")).toContainText(email);
     await expect(page.getByTestId("identity")).toContainText("Admin");
-    await expect(page.getByText("No traffic in the last 24 hours")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No traffic yet" })).toBeVisible();
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/login$/);
@@ -43,6 +43,21 @@ test.describe("signup and login", () => {
     await page.getByLabel("Password").fill(PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(/\/keys$/);
+  });
+
+  test("a request refused while signing out does not leave a way back", async ({ page, request }) => {
+    await logIn(page, await signUp(request, "signout"));
+    await page.goto("/routes");
+    await expect(page.getByRole("heading", { name: "Routes", level: 1 })).toBeVisible();
+    await page.route("**/auth/logout", async (route) => {
+      // The session ends here. The page never hears of it, so what it asks for next is refused.
+      await route.fetch();
+      // It may have asked already, and left before this click.
+      await page.getByRole("link", { name: "Webhooks" }).click().catch(() => {});
+    });
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByLabel("Email")).toBeVisible();
+    await expect(page).toHaveURL(/\/login$/);
   });
 
   test("shows the gateway's answer when the email is taken", async ({ page, request }) => {

@@ -76,7 +76,7 @@ export function TextField({
         id={id}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(id, { label, hint, error })}
-        className={`${control} ${controlState(error)} h-8 px-2.5 ${mono ? "font-mono text-xs" : ""} ${className}`}
+        className={`${control} ${controlState(error)} h-8 px-2.5 touch:h-11 ${mono ? "font-mono text-xs" : ""} ${className}`}
         {...props}
       />
     </FieldShell>
@@ -97,7 +97,7 @@ export function SelectField({
         id={id}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(id, { label, hint, error })}
-        className={`${control} ${controlState(error)} h-8 px-2`}
+        className={`${control} ${controlState(error)} h-8 px-2 touch:h-11`}
         {...props}
       >
         {children}
@@ -116,7 +116,7 @@ export function InlineSelect({
   return (
     <select
       aria-label={label}
-      className={`h-7 rounded-md border border-line-strong bg-surface px-1.5 text-xs text-fg transition-colors hover:border-fg-3 disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
+      className={`h-7 touch:h-11 rounded-md border border-line-strong bg-surface px-1.5 text-xs text-fg transition-colors hover:border-fg-3 disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
       {...props}
     >
       {children}

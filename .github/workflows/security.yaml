@@ -73,10 +73,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # PYSEC-2024-110 is a data leak in scikit-learn's TfidfVectorizer, which ai-service
-      # does not use. The fix needs a release that cannot load the current model, so it
-      # goes with the retraining in Phase 3 of docs/IMPROVEMENT_PLAN.md.
       - name: Python packages
         run: |
           pip install pip-audit==2.10.1
-          pip-audit --require-hashes --disable-pip -r ai-service/requirements-dev.txt --ignore-vuln PYSEC-2024-110
+          pip-audit --require-hashes --disable-pip -r ai-service/requirements-dev.txt

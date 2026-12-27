@@ -1,6 +1,6 @@
 # Gateway CPU profile under load
 
-A 12 second profile of the gateway during the 50 virtual user stage of `pnpm bench`, taken once at commit 7bc19a7. Other work was running on the machine, and the profiler itself takes a little CPU, so read the shape and not exact percentages.
+A 12 second profile of the gateway during the 50 virtual user stage of `pnpm bench`, taken once at commit f271784, with nothing else running. The profiler itself takes a little CPU, so read the shape and not exact percentages.
 
 To reproduce (on Git Bash, with an absolute path to this repository):
 
@@ -16,20 +16,21 @@ Self time by module, top entries:
 
 | Share | Module |
 | --- | --- |
-| 9.5% | undici |
-| 8.4% | idle |
-| 6.5% | `writeUtf8String` (socket and log writes) |
-| 6.4% | Node's internal undici |
-| 5.7% | drizzle-orm |
-| 4.8% | hono |
-| 3.1% | Node `task_queues` |
-| 2.9% | `runMicrotasks` |
-| 2.7% | `writev` |
-| 2.7% | native program time |
-| 2.7% | @hono/node-server |
-| 2.7% | ioredis |
-| 2.6% | garbage collector |
-| 2.2% | Node web streams |
-| 1.9% | kafkajs |
+| 8.8% | drizzle-orm |
+| 6.2% | undici |
+| 5.7% | idle |
+| 4.6% | `writeUtf8String` (socket and log writes) |
+| 4.3% | `writev` |
+| 4.1% | Node `task_queues` |
+| 4.0% | hono |
+| 3.6% | native program time |
+| 3.4% | Node's internal undici |
+| 3.3% | the proxy handler |
+| 2.9% | ioredis |
+| 2.3% | kafkajs |
+| 2.2% | `writeLatin1String` |
+| 2.2% | `runMicrotasks` |
+| 2.1% | @hono/node-server |
+| 1.5% | garbage collector |
 
-The largest single function is `writeUtf8String` at 6.5%. No entry dominates, so no single fix would change throughput much. Little idle time means that the one event loop is close to saturated.
+The largest single function is Drizzle's `is`, at 5.5%. All of it is spent turning batches of request logs into inserts, which takes 8.7% of the time in total. No entry dominates, so no single fix would change throughput much. Little idle time means that the one event loop is close to saturated.

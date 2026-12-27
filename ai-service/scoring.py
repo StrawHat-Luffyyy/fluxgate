@@ -12,19 +12,26 @@ from typing import Any, Optional
 import numpy as np
 
 FEATURE_NAMES: list[str] = ["requestByteSize", "responseByteSize", "latencyMs"]
+MAX_TIME = 32_503_680_000.0  # the year 3000: beyond it a date cannot be formatted
 
 
 class InvalidMessage(ValueError):
     """The Kafka payload does not satisfy the gateway contract (goes to the DLQ)."""
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True)
 class TrafficEvent:
     request_id: str
     tenant_id: str
     rate_limited: bool
     features: Optional[dict[str, float]]  # None when not scored
     upstream_called: bool = True
+    route: str = ""
+    status: int = 0
+    latency: float = 0.0  # ms
+    # When the response was ready, in seconds since the epoch. None if the message does not say,
+    # which leaves the request out of the windows.
+    at: Optional[float] = None
 
     @property
     def skip(self) -> bool:
@@ -73,10 +80,19 @@ def parse_event(payload: Any) -> TrafficEvent:
     upstream_called = payload.get("upstreamCalled", True)  # old messages lack it: assume true
     if not isinstance(upstream_called, bool):
         raise InvalidMessage("field 'upstreamCalled' must be a boolean")
-    if rate_limited or not upstream_called:
-        return TrafficEvent(request_id, tenant_id, rate_limited, None, upstream_called)
-    features = {name: _feature_number(payload, name) for name in FEATURE_NAMES}
-    return TrafficEvent(request_id, tenant_id, False, features, True)
+    scored = upstream_called and not rate_limited
+    features = {name: _feature_number(payload, name) for name in FEATURE_NAMES} if scored else None
+    latency = _feature_number(payload, "latencyMs") if "latencyMs" in payload else 0.0
+    route = payload.get("routePrefix", "")
+    if not isinstance(route, str):
+        raise InvalidMessage("field 'routePrefix' must be a string")
+    if "timestamp" not in payload or "statusCode" not in payload:
+        return TrafficEvent(request_id, tenant_id, rate_limited, features, upstream_called, route)
+    status = _feature_number(payload, "statusCode")
+    at = (_feature_number(payload, "timestamp") + latency) / 1000
+    if at > MAX_TIME:
+        raise InvalidMessage("field 'timestamp' is not in milliseconds since the epoch")
+    return TrafficEvent(request_id, tenant_id, rate_limited, features, upstream_called, route, int(status), latency, at)
 
 
 def to_model_space(rows: np.ndarray) -> np.ndarray:
@@ -112,6 +128,19 @@ class Scorer:
 
             self._explainer = shap.TreeExplainer(self.model, data=self._baseline)
         return self._explainer
+
+    def warm_up(self) -> None:
+        """Imports SHAP and compiles its explainer, which takes seconds, before there is traffic."""
+        self.explain(self._baseline[:1])
+
+    def guard_limit(self, feature: str) -> float:
+        """The value above which the range guard speaks, in raw units."""
+        limit = self.guard_multiplier * self.feature_max.get(feature, 0.0)
+        return limit if limit > 0 else math.inf
+
+    def forest(self, rows: np.ndarray) -> np.ndarray:
+        """Forest scores for many raw rows at once. Below 0 is abnormal."""
+        return self.model.decision_function(to_model_space(rows))
 
     def score(self, features: dict[str, float]) -> ScoreResult:
         raw = np.array([[features[n] for n in FEATURE_NAMES]], dtype=float)

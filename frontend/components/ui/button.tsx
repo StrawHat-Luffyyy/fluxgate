@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { ButtonHTMLAttributes, ComponentProps } from "react";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
-type Size = "sm" | "md";
+type Size = "sm" | "md" | "lg";
 
 const base =
   "relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
@@ -16,8 +16,9 @@ const variants: Record<Variant, string> = {
 };
 
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-xs",
-  md: "h-8 px-3 text-sm",
+  sm: "h-7 px-2.5 text-xs touch:h-11 touch:min-w-11",
+  md: "h-8 px-3 text-sm touch:h-11 touch:min-w-11",
+  lg: "h-10 px-4 text-base touch:h-11",
 };
 
 export const buttonClass = (variant: Variant = "secondary", size: Size = "md", extra = "") =>
@@ -75,7 +76,7 @@ export function IconButton({
       type="button"
       aria-label={label}
       title={label}
-      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
+      className={`inline-flex size-7 shrink-0 touch:size-11 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
       {...props}
     >
       {children}

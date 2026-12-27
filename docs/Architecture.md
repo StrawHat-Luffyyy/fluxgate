@@ -16,8 +16,8 @@ They share data only through Kafka, the signed `/internal/alerts` endpoint and t
 
 | Store | Holds | If it is down |
 | --- | --- | --- |
-| Postgres (Drizzle, `postgres.js`) | Tenants, users, sessions, invite and reset links, the audit log, hashed API keys, routes, rate limit settings, request logs, anomalies, webhook endpoints and deliveries | Not ready (503). Keys and routes already cached in Redis keep working until they expire; everything else fails closed |
-| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and settings, the login and API key throttles, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting, and the login and key throttles let attempts through. Webhooks wait in Postgres until the sweeper re-queues them |
+| Postgres (Drizzle, `postgres.js`) | Tenants, users, sessions, invite and reset links, the audit log, hashed API keys, routes, rate limit settings, request logs and their hourly totals, incidents, anomalies, webhook endpoints and deliveries | Not ready (503). Keys used in the last minute and routes used in the last five keep working for that long; everything else fails closed |
+| Redis (`ioredis`) | Rate limit state, a cache of keys, routes and limits that the instances share, messages about changes to them, the login and API key throttles, and the BullMQ queue | Ready but degraded. Requests pass without rate limiting, and the login and key throttles let attempts through. Webhooks wait in Postgres until the sweeper re-queues them |
 | Kafka (Redpanda in compose) | Traffic events for the consumer, keyed by tenant, and a dead-letter topic | Ready but degraded. Events wait in a bounded buffer, then the oldest are dropped and counted |
 
 Postgres has two connection pools: ten connections for the request path and two for analytics, so a heavy dashboard query cannot take the connections that authentication needs.
@@ -36,7 +36,9 @@ Each finished request goes to two independent bounded buffers. One is written in
 
 ## Anomaly detection
 
-The consumer scores request size, response size and latency with an Isolation Forest, and applies a range guard to values far beyond the training data. It commits a Kafka offset only after handling the message, so a crash repeats work instead of losing it, and the unique `(tenant_id, request_id)` makes repeats harmless. The model is trained on synthetic data. Its limits are in [`ai-service/README.md`](../ai-service/README.md).
+The consumer compares each route's error rate, failed logins, latency and volume, minute by minute, with that route's own last hour. Single requests of an unusual size or latency are caught by a range guard, with an Isolation Forest in support. Alerts are grouped into incidents, at most one unresolved per tenant, route and signal, with one webhook at the start and one at the end ([ADR 0005](adr/0005-incidents-from-window-detectors.md)).
+
+The consumer commits a Kafka offset only after handling what came before it, so a crash repeats work instead of losing it, and the gateway recognises repeats. After a restart it reads recent traffic again, without alerting, to rebuild what it compares with. All tuning and testing used synthetic data. The limits are in [`ai-service/README.md`](../ai-service/README.md).
 
 ## Security boundaries
 

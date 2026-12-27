@@ -1,14 +1,17 @@
 import { DEMO_API_KEY, DEMO_ROUTE_PREFIXES } from "./constants.js";
 
 // Sends ordinary traffic through the real gateway with a real API key, plus what the
-// demo exists to show: an oversized response the model flags, and bursts past the rate
-// limit. Everything these requests produce is genuine pipeline output.
+// demo exists to show: an oversized response, which opens an incident the first time a route
+// sends one, and bursts past the rate limit. Everything these requests produce is genuine pipeline output.
 
 const GATEWAY_URL = process.env.GATEWAY_URL ?? "http://localhost:3000";
 const REQUEST_INTERVAL_MS = 2_000;
 const OUTLIER_EVERY_MS = 300_000;
 const BURST_EVERY_MS = 600_000;
 const BURST_SIZE = 150;
+// The consumer calls nothing unusual on a route it has seen fewer than 5 requests of, and an
+// outlier sent too early would become what is usual there.
+const REQUESTS_BEFORE_OUTLIER = 10;
 
 let stopping = false;
 process.on("SIGTERM", () => (stopping = true));
@@ -27,8 +30,11 @@ const send = async (path: string, init: RequestInit = {}) => {
   return res.status;
 };
 
+const sent = new Map(DEMO_ROUTE_PREFIXES.map((prefix) => [prefix, 0]));
+
 const ordinaryRequest = () => {
   const prefix = pick(DEMO_ROUTE_PREFIXES);
+  sent.set(prefix, sent.get(prefix)! + 1);
   const roll = Math.random();
   if (roll < 0.03) return send(`${prefix}/fail`);
   if (roll < 0.25) {
@@ -41,13 +47,16 @@ const ordinaryRequest = () => {
 };
 
 let nextOutlier = Date.now() + 15_000;
+let outliers = 0;
 let nextBurst = Date.now() + 45_000;
 
 while (!stopping) {
   try {
-    if (Date.now() >= nextOutlier) {
+    const outlierPrefix = DEMO_ROUTE_PREFIXES[outliers % DEMO_ROUTE_PREFIXES.length];
+    if (Date.now() >= nextOutlier && sent.get(outlierPrefix)! >= REQUESTS_BEFORE_OUTLIER) {
       nextOutlier = Date.now() + OUTLIER_EVERY_MS;
-      await send(`${pick(DEMO_ROUTE_PREFIXES)}/huge`);
+      outliers += 1;
+      await send(`${outlierPrefix}/huge`);
     } else if (Date.now() >= nextBurst) {
       nextBurst = Date.now() + BURST_EVERY_MS;
       await Promise.allSettled(Array.from({ length: BURST_SIZE }, ordinaryRequest));

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import joblib
+import sklearn
 
 MODEL_FILE = "model.joblib"
 BASELINE_FILE = "baseline.joblib"
@@ -66,6 +67,12 @@ def load_model(model_dir: str, requested_version: Optional[str] = None) -> Loade
     if not meta_path.is_file():
         raise ModelStoreError(f"model version {version!r} not found at {vdir}")
     metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+    trained_with = metadata.get("sklearnVersion")
+    if trained_with and trained_with.split(".")[:2] != sklearn.__version__.split(".")[:2]:
+        # scikit-learn would load it with a warning, and may score differently.
+        raise ModelStoreError(
+            f"model {version} was trained with scikit-learn {trained_with}, this is {sklearn.__version__}: retrain it"
+        )
     expected = metadata.get("sha256", {})
 
     for name in ARTIFACT_FILES:

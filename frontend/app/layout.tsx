@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
+import { API_BASE_URL } from "@/lib/api";
 import { THEME_INIT_SCRIPT } from "@/lib/theme-script";
 import "./globals.css";
 import Providers from "./providers";
@@ -22,6 +23,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // data-theme is set by the inline script before React hydrates.
     <html
       lang="en"
+      // Where the browser finds the gateway: lib/api.ts reads it from here.
+      data-api-url={API_BASE_URL}
       className={`${geistSans.variable} ${geistMono.variable}`}
       suppressHydrationWarning
     >

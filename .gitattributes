@@ -1,0 +1,3 @@
+# These run inside Linux containers, where the carriage returns of a Windows checkout make
+# the shell reject them.
+ops/production/*.sh text eol=lf

@@ -136,8 +136,13 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
 
   await everyVariant(page, async (variant) => {
     await page.goto("/overview?range=1h");
-    await expect(page.getByRole("heading", { name: "Traffic" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Traffic", exact: true })).toBeVisible();
     await shoot(page, `overview-${variant}`);
+
+    await page.goto("/requests?status=5xx&range=1h");
+    await page.getByTestId("request-row").first().getByRole("link").first().click();
+    await expect(page.getByRole("heading", { name: "Related requests" })).toBeVisible();
+    await shoot(page, `requests-${variant}`);
 
     await page.goto("/routes");
     await expect(page.getByTestId("route-/orders")).toBeVisible();
@@ -152,8 +157,12 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await shoot(page, `rate-limit-${variant}`);
 
     await page.goto("/anomalies");
-    await page.getByTestId("anomaly-row").filter({ hasText: "range guard limit" }).getByRole("button").first().click();
+    await expect(page.getByTestId("incident-row").first()).toBeVisible();
     await shoot(page, `anomalies-${variant}`);
+    await page.getByRole("link", { name: "One route sent responses far larger than usual" }).click();
+    await page.getByText("Model details").click();
+    await page.getByTestId("anomaly-row").filter({ hasText: "range guard limit" }).getByRole("button").first().click();
+    await shoot(page, `incident-${variant}`);
 
     await page.goto("/webhooks");
     await expect(page.getByTestId("delivery-row").first()).toBeVisible();
@@ -162,6 +171,10 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await page.goto("/team");
     await expect(page.getByRole("heading", { name: "Team" })).toBeVisible();
     await shoot(page, `team-${variant}`);
+
+    await page.goto("/activity");
+    await expect(page.getByTestId("audit-event").first()).toBeVisible();
+    await shoot(page, `activity-${variant}`);
 
     await page.goto("/account");
     await expect(page.getByTestId("session-row").first()).toBeVisible();
@@ -195,6 +208,9 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await fresh.setViewportSize(viewport);
     for (const theme of THEMES) {
       await fresh.addInitScript((value) => localStorage.setItem("fluxgate-theme", value), theme);
+      await fresh.goto("/");
+      await fresh.getByRole("img", { name: /The Requests page/ }).scrollIntoViewIfNeeded();
+      await shoot(fresh, `landing-${device}-${theme}`);
       await fresh.goto("/login");
       await shoot(fresh, `login-${device}-${theme}`);
       await fresh.goto("/signup");
@@ -205,7 +221,7 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
   await logIn(fresh, await signUp(request, "empty"));
   await fresh.setViewportSize(VIEWPORTS.desktop);
   await fresh.addInitScript(() => localStorage.setItem("fluxgate-theme", "light"));
-  for (const route of ["overview", "routes", "keys", "anomalies", "webhooks"]) {
+  for (const route of ["overview", "requests", "routes", "keys", "anomalies", "webhooks"]) {
     await fresh.goto(`/${route}`);
     await expect(fresh.getByRole("heading", { level: 1 })).toBeVisible();
     await shoot(fresh, `empty-${route}-desktop-light`);

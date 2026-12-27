@@ -36,3 +36,12 @@ updates:
     directories: [/, /frontend, /ai-service]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
+
+  - package-ecosystem: docker-compose
+    directory: /ops/production
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore:
+      # A new major version cannot read the old one's data directory. It needs a dump and restore.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

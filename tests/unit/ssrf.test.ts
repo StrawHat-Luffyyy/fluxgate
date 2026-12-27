@@ -9,6 +9,7 @@ import {
   assertPublicUrl,
   BlockedTargetError,
   guardedFetch,
+  guardedRequest,
   guardedLookup,
   isPrivateAddress,
 } from "../../src/lib/ssrf.js";
@@ -84,6 +85,33 @@ describe("guardedFetch", () => {
   it("refuses a hostname that resolves to a private address at connection time", async () => {
     const error = await guardedFetch("http://localhost:59999/").catch((err: Error) => err);
     expect((error as Error & { cause?: unknown }).cause).toBeInstanceOf(BlockedTargetError);
+  });
+});
+
+describe("guardedRequest", () => {
+  const request = (url: string) => guardedRequest(url, { method: "GET" });
+
+  it("refuses a literal private IP without connecting", async () => {
+    await expect(request("http://127.0.0.1:59999/")).rejects.toBeInstanceOf(BlockedTargetError);
+    await expect(request("http://[::ffff:127.0.0.1]:59999/")).rejects.toBeInstanceOf(BlockedTargetError);
+  });
+
+  it("refuses a hostname that resolves to a private address at connection time", async () => {
+    await expect(request("http://localhost:59999/")).rejects.toBeInstanceOf(BlockedTargetError);
+  });
+
+  it.each([22, 25, 587, 6667])("refuses port %i, as fetch does", async (port) => {
+    // Not private, and reserved for documentation, so nothing is there.
+    await expect(request(`http://192.0.2.1:${port}/`)).rejects.toBeInstanceOf(BlockedTargetError);
+    const viaFetch = await guardedFetch(`http://192.0.2.1:${port}/`, {
+      signal: AbortSignal.timeout(1_000),
+    }).catch((err: Error) => err);
+    expect(viaFetch).toMatchObject({ cause: { message: "bad port" } });
+  });
+
+  it("refuses anything that is not plain http or https", async () => {
+    await expect(request("ftp://8.8.8.8/")).rejects.toMatchObject({ code: "UNSAFE_TARGET_URL" });
+    await expect(request("http://user:pass@8.8.8.8/")).rejects.toMatchObject({ code: "UNSAFE_TARGET_URL" });
   });
 });
 

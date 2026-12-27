@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Copy, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button, IconButton } from "./button";
 import { Modal } from "./dialog";
@@ -64,11 +64,14 @@ export function SecretDialog({
   secret,
   title,
   description,
+  children,
   onClose,
 }: {
   secret: string | null;
   title: string;
   description: string;
+  /** What to do with it now, such as a command that uses it. */
+  children?: ReactNode;
   onClose: () => void;
 }) {
   return (
@@ -97,6 +100,7 @@ export function SecretDialog({
       <div>
         <CopyButton value={secret ?? ""} label="Copy to clipboard" />
       </div>
+      {children}
     </Modal>
   );
 }

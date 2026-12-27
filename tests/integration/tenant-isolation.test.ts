@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import app from "../../src/app.js";
 import { db } from "../../src/db/index.js";
-import { webhookDeliveries } from "../../src/db/schema.js";
+import { anomalies, incidents, requestLogs, webhookDeliveries } from "../../src/db/schema.js";
 import {
   createApiKey,
   createTenant,
@@ -112,6 +112,18 @@ describe("tenant isolation", () => {
     it("returns 404 when rotating another tenant's key", async () => {
       const key = await createApiKey(tenantA);
       expect((await tenantB.request("POST", `/keys/${key.id}/rotate`)).status).toBe(404);
+      const withGrace = await tenantB.request("POST", `/keys/${key.id}/rotate`, { gracePeriodMinutes: 60 });
+      expect(withGrace.status).toBe(404);
+      const { keys } = (await (await tenantA.request("GET", "/keys")).json()) as { keys: unknown[] };
+      expect(keys).toHaveLength(1);
+    });
+
+    it("returns 404 when limiting another tenant's key, and changes nothing", async () => {
+      const key = await createApiKey(tenantA);
+      const rateLimit = { strategy: "token_bucket", capacity: 1, refillRate: 1, windowMs: 60_000 };
+      expect((await tenantB.request("PATCH", `/keys/${key.id}`, { rateLimit })).status).toBe(404);
+      const { keys } = (await (await tenantA.request("GET", "/keys")).json()) as { keys: { rateLimit: unknown }[] };
+      expect(keys[0].rateLimit).toBeNull();
     });
 
     it("never returns the key hash", async () => {
@@ -180,6 +192,91 @@ describe("tenant isolation", () => {
     });
   });
 
+  describe("requests", () => {
+    const logFor = async (tenant: Session, apiKeyId: string, createdAt = new Date()) => {
+      const requestId = crypto.randomUUID();
+      await db.insert(requestLogs).values({
+        requestId,
+        tenantId: tenant.tenantId,
+        apiKeyId,
+        method: "GET",
+        routePrefix: "/orders",
+        statusCode: 500,
+        latencyMs: 5,
+        requestBytes: 0,
+        responseBytes: 0,
+        rateLimited: false,
+        upstreamCalled: true,
+        createdAt,
+      });
+      return requestId;
+    };
+    const flag = (tenant: Session, requestId: string) =>
+      db.insert(anomalies).values({
+        tenantId: tenant.tenantId,
+        requestId,
+        detector: "forest",
+        score: -0.1,
+        modelVersion: "test",
+        topFeature: "latencyMs",
+        topFeatureValue: 1,
+        attribution: {},
+        features: {},
+        message: `flagged for ${tenant.tenantId}`,
+        detectedAt: new Date(),
+      });
+
+    it("does not list, count or open another tenant's requests", async () => {
+      const keyA = await createApiKey(tenantA);
+      const requestId = await logFor(tenantA, keyA.id);
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 90 * 60_000));
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 150 * 60_000));
+      await flag(tenantA, requestId);
+
+      const read = async (session: Session, path: string) => (await session.request("GET", path)).json();
+      expect(await read(tenantB, "/requests")).toMatchObject({ requests: [], nextCursor: null });
+      expect(await read(tenantB, `/requests?key=${keyA.id}`)).toMatchObject({ requests: [] });
+      expect((await tenantB.request("GET", `/requests/${requestId}`)).status).toBe(404);
+      expect(await read(tenantB, "/requests/pulse")).toMatchObject({
+        recent: { requests: 0, failed: 0, worstRoute: null },
+        lastRequestAt: null,
+        hasProxied: false,
+        openAnomalies: 0,
+      });
+      expect(await read(tenantB, "/requests/previous?range=1h")).toMatchObject({ previous: null });
+      expect(await read(tenantB, "/requests/routes?range=7d")).toMatchObject({ routes: [] });
+
+      expect(await read(tenantA, "/requests/pulse")).toMatchObject({
+        recent: { requests: 1, failed: 1 },
+        openAnomalies: 1,
+      });
+      expect(await read(tenantA, "/requests/previous?range=1h")).toMatchObject({ previous: { requests: 1 } });
+    });
+
+    it("does not total another tenant's traffic into the previous period", async () => {
+      const keyA = await createApiKey(tenantA);
+      const keyB = await createApiKey(tenantB);
+      await logFor(tenantA, keyA.id, new Date(Date.now() - 90 * 60_000));
+      await logFor(tenantB, keyB.id, new Date(Date.now() - 150 * 60_000));
+      const res = await tenantB.request("GET", "/requests/previous?range=1h");
+      expect(await res.json()).toMatchObject({ previous: { requests: 0, failed: 0 } });
+    });
+
+    // Neither can happen through the gateway, so this checks the filters and nothing else.
+    it("does not show another tenant's key name or anomaly beside a request", async () => {
+      const keyA = await createApiKey(tenantA);
+      const requestId = await logFor(tenantB, keyA.id);
+      await flag(tenantA, requestId);
+
+      const list = (await (await tenantB.request("GET", "/requests")).json()) as {
+        requests: { requestId: string; keyName: string | null; keyHint: string | null }[];
+      };
+      expect(list.requests).toMatchObject([{ requestId, keyName: null, keyHint: null }]);
+      const detail = await (await tenantB.request("GET", `/requests/${requestId}`)).json();
+      expect(detail).toMatchObject({ request: { requestId, keyName: null, keyHint: null }, anomaly: null });
+    });
+  });
+
   describe("webhooks", () => {
     const createEndpoint = async () => {
       const res = await tenantA.request("POST", "/webhooks", { url: WEBHOOK_URL });
@@ -208,7 +305,7 @@ describe("tenant isolation", () => {
         .values({
           tenantId: tenantA.tenantId,
           endpointId,
-          eventType: "anomaly.detected",
+          eventType: "incident.opened",
           payload: {},
           status: "dead",
         })
@@ -234,7 +331,73 @@ describe("tenant isolation", () => {
     });
   });
 
+  describe("incidents", () => {
+    const createIncident = async (tenantId: string) => {
+      const [row] = await db
+        .insert(incidents)
+        .values({
+          tenantId,
+          routePrefix: "/orders",
+          signal: "volume",
+          detector: "range_guard",
+          summary: "test",
+          statistic: "requests_per_minute",
+          threshold: 1,
+          observed: 1,
+          peak: 1,
+          requestIds: [],
+          startedAt: new Date(Date.now() - 60_000),
+          lastSeenAt: new Date(),
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        .returning();
+      return row.id;
+    };
+
+    it("does not list or count another tenant's incidents", async () => {
+      await createIncident(tenantA.tenantId);
+      const res = await tenantB.request("GET", "/incidents");
+      expect(await res.json()).toEqual({ incidents: [], activeCount: 0, nextCursor: null });
+    });
+
+    it("returns 404 for another tenant's incident, and leaves it unchanged", async () => {
+      const id = await createIncident(tenantA.tenantId);
+      expect((await tenantB.request("GET", `/incidents/${id}`)).status).toBe(404);
+      expect((await tenantB.request("GET", `/incidents/${id}/requests`)).status).toBe(404);
+      for (const status of ["acknowledged", "resolved"]) {
+        expect((await tenantB.request("PATCH", `/incidents/${id}`, { status })).status).toBe(404);
+      }
+      const [row] = await db.select().from(incidents).where(eq(incidents.id, id));
+      expect(row.status).toBe("open");
+    });
+
+    it("never shows another tenant's requests as affected, even on the same route", async () => {
+      await db.insert(requestLogs).values({
+        requestId: crypto.randomUUID(),
+        tenantId: tenantA.tenantId,
+        apiKeyId: crypto.randomUUID(),
+        method: "GET",
+        routePrefix: "/orders",
+        statusCode: 200,
+        latencyMs: 1,
+        requestBytes: 0,
+        responseBytes: 0,
+        rateLimited: false,
+        upstreamCalled: true,
+        createdAt: new Date(Date.now() - 30_000),
+      });
+      const requestsOf = async (session: Session) => {
+        const id = await createIncident(session.tenantId);
+        const res = await session.request("GET", `/incidents/${id}/requests`);
+        return ((await res.json()) as { requests: unknown[] }).requests;
+      };
+      expect(await requestsOf(tenantA)).toHaveLength(1);
+      expect(await requestsOf(tenantB)).toEqual([]);
+    });
+  });
+
   it("returns 404 rather than 500 for a malformed id", async () => {
+    expect((await tenantA.request("GET", "/incidents/not-a-uuid")).status).toBe(404);
     expect((await tenantA.request("DELETE", "/keys/not-a-uuid")).status).toBe(404);
     expect((await tenantA.request("DELETE", "/admin/routes/not-a-uuid")).status).toBe(404);
   });
@@ -371,7 +534,7 @@ describe("role hierarchy", () => {
     expect((await admin.request("GET", path)).status).toBe(200);
   });
 
-  const reads = ["/keys", "/admin/routes", "/webhooks", "/webhooks/deliveries", "/team"];
+  const reads = ["/keys", "/admin/routes", "/webhooks", "/webhooks/deliveries", "/team", "/requests"];
 
   it.each(reads)("allows both roles to GET %s", async (path) => {
     expect((await viewer.request("GET", path)).status).toBe(200);

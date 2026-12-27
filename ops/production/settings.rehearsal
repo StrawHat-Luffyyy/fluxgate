@@ -1,0 +1,8 @@
+# Copy to "settings" to try a deployment on one machine, together with compose.rehearsal.yaml.
+# Browsers and curl resolve every name under .localhost to this machine.
+DASHBOARD_ORIGIN=https://app.fluxgate.localhost:8443
+API_ORIGIN=https://api.fluxgate.localhost:8443
+TLS=internal
+HTTP_PORT=8080
+HTTPS_PORT=8443
+PROMETHEUS_PORT=9091

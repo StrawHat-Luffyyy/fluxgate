@@ -14,10 +14,10 @@ An audit in December 2026 found a sound foundation, so this is hardening and tar
 | --- | --- | --- |
 | 0 | Trustworthy baseline: safe dependencies, correct error attribution, truthful docs | Done, see its limits below |
 | 1 | Security hardening | Done, see its limits below |
-| 2 | Resilience and performance | Next |
-| 3 | Detection that earns trust | Not started |
-| 4 | Product and design | Not started |
-| 5 | Deployment readiness | Not started |
+| 2 | Resilience and performance | Done |
+| 3 | Detection that earns trust | Done on synthetic data, with one weak spot |
+| 4 | Product and design | Done, checked in Chromium only |
+| 5 | Deployment readiness | Done on one machine, not on a server or GitHub |
 
 ## Findings, by priority
 
@@ -105,29 +105,45 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 
 **Goal:** a slow dependency or tenant cannot degrade everyone else.
 
-- [ ] Close a cache race found in Phase 0: a lookup already in flight when a route is deleted or a key is revoked can write the old value back after the invalidation, so it lives until its TTL (300 s for routes, 60 s for keys).
-- [ ] Redis circuit breaker, plus a short in-process cache for keys and routes with pub/sub invalidation. Extend the pattern already in `src/services/rateLimitConfig.service.ts`. This also removes two Redis round trips per request.
-- [ ] Proxy through `undici.request` with compressed bodies passed through, keeping `guardedFetch`'s SSRF dispatcher.
-- [ ] Per-tenant upstream concurrency cap. Webhook fairness: per-endpoint cap and an ordered sweeper that skips rows already in backoff.
-- [ ] Retention in small batches behind an advisory lock; single-flight on analytics. Minute rollups **only if** the 7-day overview exceeds 500 ms p95 at 5 million rows.
-- [ ] Metrics separating upstream latency from gateway overhead, buckets up to 30 s, handlers for unhandled rejections, keep-alive longer than the load balancer's.
-- [ ] Key rotation grace period, key last-used time, optional per-key rate limits.
+- [x] The cache race found in Phase 0: a lookup in flight during a change can no longer write the old value back
+- [x] Redis circuit breaker, and an in-process cache for keys, routes and limits with pub/sub invalidation. A lost message costs at most 5 seconds while Postgres answers
+- [x] The breaker does not mistake a busy gateway for a hung Redis. It first did: the benchmark sent 2,000 requests at once against a limit of 500 and 730 got through, although Redis was healthy. It happened in 3 of 8 bursts, and in none of 20 since the fix. Measured on Windows, where the event loop takes in fewer events at a time than on Linux
+- [x] The proxy uses `undici.request` with the same SSRF dispatcher, and passes compressed bodies through
+- [x] A cap on concurrent requests per tenant. Webhooks have a cap per endpoint and per tenant, and an ordered sweeper that skips rows in backoff
+- [x] Retention in small batches behind an advisory lock, and single-flight on analytics in each process. Rollups were needed: at 5 million rows the 7-day overview took 11.2 s at p95, and with hourly totals 406 ms
+- [x] Metrics that separate upstream time from gateway overhead, buckets up to 30 s, shutdown on an unhandled rejection, and a keep-alive longer than a load balancer's
+- [x] A grace period when rotating a key, last-used time, and optional limits per key, in the API and the dashboard. The rotate dialog makes you choose the period, because the wrong one either breaks clients or leaves a leaked key working
 
-**Accept when:** with Redis hung, added latency is under 300 ms on the first request and under 10 ms once the breaker opens; a revoked key stops working on all instances within 5 s even if pub/sub is lost; throughput beats the committed benchmark by at least 30%, or the result is reported with its profile; one slow receiver does not delay another tenant's webhooks.
+| Criterion | Result |
+| --- | --- |
+| Redis hung: under 300 ms added on the first request, under 10 ms once the breaker opens | Met: 269 to 276 ms in all, then a median of 1.2 to 1.6 ms. The first is close to its limit, because the timeout itself is 250 ms |
+| A revoked key stops on all instances within 5 s even if pub/sub is lost | Met. If Postgres is failing as well, it can take 60 s |
+| Throughput up by 30% | Met: 50% more at 50 connections (1,224 to 1,830 req/s) and 33% more at 200 (1,597 to 2,118). Medians of three 7-second runs each, alternating with the previous code on one laptop. Repeated with the finished code: 47% more (997 to 1,468) and 62% more (1,064 to 1,722) |
+| One slow receiver does not delay another tenant's webhooks | Met: 1,000 deliveries queued for a receiver that never answers, and another tenant's took 14 ms at the median |
+
+**The cost of webhook fairness:** 300 deliveries to one healthy receiver that needs 50 ms take 10.7 s, up from 2.5 s without the cap.
 
 ## Phase 3: Detection that earns trust
 
 **Goal:** catch real incidents, stay quiet otherwise, and prove both with numbers.
 
-- [ ] **Evaluate first:** extend `ai-service/evaluate.py` and `synthetic.py` with labelled scenarios (error spike, latency regression, traffic surge, credential stuffing, payload outlier). Record today's precision, recall and alerts per 10,000 normal requests.
-- [ ] **Window detectors:** per tenant and route, on error rate, latency and volume, against a robust baseline (median and MAD) with a minimum sample size. Events already carry status and route, and Kafka is keyed by tenant, so the producer does not change.
-- [ ] **Forest becomes a supporting signal** with a stricter threshold; the range guard stays.
-- [ ] **Incidents:** group related alerts by tenant, route and signal, with cooldown and auto-resolve. One webhook on open and one on resolve instead of one per request.
-- [ ] **Throughput:** poll, score and commit in batches; warm up SHAP at start; rebuild windows by replaying recent offsets with alerts muted.
-- [ ] Consumer metrics: lag, throughput, alert failures, detector counts.
-- [ ] Contract: change `alertSchema` in `src/routes/internal.ts` and `ai-service/alerts.py` together; new fields optional so either side can deploy first. Add an ADR that supersedes 0003.
+- [x] Labelled synthetic scenarios and a held-out set, in `ai-service/evaluate.py`
+- [x] Window detectors per tenant and route on error rate, failed logins, latency and volume, against the median and MAD of the route's own last hour
+- [x] The forest only supports other evidence, and the range guard stays
+- [x] Incidents: at most one unresolved per tenant, route and signal, one webhook when it opens and one when it is resolved
+- [x] Batches from Kafka to commit, and windows rebuilt after a restart by reading recent traffic again without alerting
+- [x] Consumer metrics, which Prometheus now scrapes
+- [x] New alert fields are optional, so either side can be deployed first. ADR 0005 supersedes 0003
+- [ ] Error spikes on routes that often fail anyway: judge them over several minutes, and do not learn suspicious ones as normal. Needs a new held-out seed
 
-**Accept when:** on held-out scenarios, recall is at least 0.9 and precision at least 0.8 per incident; normal traffic yields at most 1 incident per 100,000 requests; at least 2,000 msg/s on one consumer; a restart mid-incident neither duplicates nor loses it. Results stay labelled synthetic, because no real traffic exists to test on.
+| Criterion, synthetic data only | Result |
+| --- | --- |
+| Recall at least 0.9, precision at least 0.8 | Met: 0.955 and 0.965. **Error spikes alone reach 0.825.** 39 of 40 login attacks also opened a volume incident. Those are not counted, and if counted as false, precision is 0.81 |
+| At most 1 incident per 100,000 normal requests | Met: none in 4,964,372 |
+| At least 2,000 msg/s on one consumer | Met: 26,616 and 42,242 in two runs, without alerts |
+| A restart mid-incident neither duplicates nor loses it | Met: tested with real processes |
+
+**When deploying this:** `anomaly.detected` webhooks are gone. Receivers must handle `incident.opened` and `incident.resolved`.
 
 ## Phase 4: Product and design
 
@@ -135,29 +151,50 @@ Removing 50 of the fixes one at a time made a test fail each time. The first run
 
 **Direction: evolve, not replace.** The structure, tokens and accessibility are sound, but the look is interchangeable with other tools. Keep Geist, the ink-coloured primary buttons and the gate mark. Build a signature from that mark: a traffic "flow" line that shows real passed, limited and failed volume, used in Overview, incidents and the landing page.
 
-- [ ] Write `PRODUCT.md` and `DESIGN.md` through `impeccable`, then read its craft floor before any UI edit.
-- [ ] **Overview:** lead with a health statement and one dominant traffic chart with incident markers; compact metrics with change against the previous period instead of five equal tiles.
-- [ ] **Requests (new):** filter by route, status, key, latency and time; cursor pagination; detail panel; shareable URLs. Reuses the existing `request_logs` pagination approach from anomalies.
-- [ ] **Anomalies:** incident timeline with plain-language cause, baseline against observed, affected requests, and model details collapsed. Label and URL stay the same.
-- [ ] **Also:** an activity screen for the audit log, command palette, open-incident count in the nav, and a persistent setup checklist that builds on the existing no-traffic guide.
-- [ ] **Motion:** 150 to 250 ms, only for state changes, with a real reduced-motion alternative.
-- [ ] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`.
+- [x] `frontend/PRODUCT.md` and `frontend/DESIGN.md`. Nobody was interviewed, and assumptions are marked as such
+- [x] **Overview:** a health statement that says when there is too little traffic to judge, one traffic chart with incident markers, and changes against the previous period
+- [x] **Requests:** filters, cursor pagination, a detail panel and shareable URLs
+- [x] **Anomalies:** an incident list and a page for each, with a plain-language cause, usual against observed, a timeline, affected requests and what to do next. Requests flagged one by one, with the model's details, are collapsed below. Building it showed that `GET /incidents/:id/requests` failed with a 500 for nearly every latency incident, because the threshold had a fraction. Fixed, with a test
+- [x] **Also:** the Activity page, command palette, active-incident count in the navigation, and setup checklist
+- [x] **Motion:** only for state changes, with a real reduced-motion alternative
+- [x] **Landing page at `/`** following `taste-skill` (which excludes dashboards, so it applies only here and to sign-in): real product screenshots, committed benchmark figures, no invented customers or claims. Signed-in users still go to `/overview`
 
-**Accept when:** in the demo, a new user goes from sign-up to first proxied request without docs, and an operator gets from overview to a failing request in three clicks; no serious axe violations on any page in either theme; no overflow at 360 px; touch targets at least 44 px on phones; landing LCP under 2.5 s and CLS under 0.1.
+| Criterion | Result |
+| --- | --- |
+| Sign-up to first proxied request without docs | Met: a browser test follows the checklist and runs the command it shows |
+| Overview to a failing request in three clicks | Met |
+| No serious axe violations in either theme, no overflow at 360 px, targets of at least 44 px | Met, in Chromium |
+| Landing LCP under 2.5 s and CLS under 0.1 | Met: 0.2 to 0.4 s on a desktop, and 1.6 to 1.7 s as a phone on slow 4G with a CPU slowed four times. CLS is 0. Five loads each in both themes, in Chromium against the production build on this laptop |
+
+The thresholds behind the health statement are reasoned choices, not measured.
 
 ## Phase 5: Deployment readiness
 
 **Goal:** someone else can deploy, observe, upgrade and recover it.
 
-- [ ] Build, scan and publish all three images by digest with SBOM and provenance; deploy only after every test job passes; run migrations as a separate step before rollout.
-- [ ] Production compose reference with TLS proxy, mounted secrets and resource limits. Provider-neutral, since no host is chosen.
-- [ ] Runtime API URL for the dashboard, so one image moves between environments.
-- [ ] Prometheus alert rules for error rate, fail-open, consumer lag, webhook backlog and dropped telemetry, each linked to a runbook entry.
-- [ ] Runbook: deploy, rollback, key rotation, backup and a **rehearsed** restore.
-- [ ] Type-check and lint backend tests; add tests for multiple instances, hung Redis, aborts and key floods.
-- [ ] Refresh benchmarks, screenshots, README, OpenAPI and `CLAUDE.md`; add `SECURITY.md`.
+- [x] The Release workflow builds, scans and publishes all three images by digest with SBOM and provenance, after every test job. Its Deploy job is off until a host is chosen
+- [x] Production compose reference with a TLS proxy, mounted secrets and resource limits, in `ops/production/`
+- [x] Runtime API URL for the dashboard
+- [~] Nine alert rules, each with a runbook entry. Five watch the gateway: down, error rate, fail-open, webhook backlog and dropped telemetry. Four watch the consumer: down, disconnected from Kafka, behind, and unable to deliver alerts. Writing them showed that `kafka_connected` never returned to 0, which is fixed. **Nobody is notified yet**, because there is no Alertmanager, and a consumer whose loop hangs completely is not noticed
+- [x] Runbook: deploy, upgrade, roll back, rotate secrets, back up and restore
+- [x] Backend tests are type-checked and linted, and there are tests for several instances, hung Redis, aborts and key floods
+- [~] `SECURITY.md`, README, OpenAPI and `CLAUDE.md` are up to date. **`SECURITY.md` still needs a contact address.** The benchmarks and screenshots are from the finished code
 
-**Accept when:** a clean machine reaches a working TLS deployment using only the docs; rollback and restore have been carried out and timed; each alert has been triggered once on purpose.
+| Criterion | Result |
+| --- | --- |
+| A clean machine reaches a working TLS deployment using only the docs | Not met: done on the development machine, with a local certificate authority |
+| Rollback and restore carried out and timed | Met: 13 s and 41 s, on that machine with 620 MB of data |
+| Each alert triggered once on purpose | Met for all nine |
+
+## Combining phases 2 to 5
+
+They were built side by side and then combined, on 27 December 2026. On the combined code: 587 unit and integration tests, 135 Python tests, 54 browser tests, and 13 end-to-end tests passed, with one skipped on Windows. The rehearsal deployment and the demo ran, and a database with 400,000 request logs was upgraded from Phase 1, with totals that match its rows exactly. The code from Phase 1 passed its own tests on the new schema, so rolling back works.
+
+The incident screens, the landing page, the screens for API keys and the consumer alerts were built and combined in the same way afterwards. With those: 602 unit and integration tests, 138 Python tests, 107 browser tests, and 13 end-to-end tests passed, with one skipped on Windows. Breaking 13 of the new guarantees one at a time made a test fail each time. The incident pages were also checked with the real detectors in the Docker stack: after 17 quiet minutes, six minutes of failures, slow answers, refused logins and a surge, on a route each, opened four incidents with the right figures. All four closed by themselves ten quiet minutes later, and nothing else was reported.
+
+Combining the first four showed three problems that none had alone. The demo and the rehearsal both expected an alert too early for the new detectors, and the Activity page lacked wording for new actions. All are fixed. A malformed cursor also gave a 500 on `/audit` and `/incidents`, and now gives a 400.
+
+**Not verified:** anything on GitHub Actions, a clean Linux server, or real traffic.
 
 ## Not doing
 

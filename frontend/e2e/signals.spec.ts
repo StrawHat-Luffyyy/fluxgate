@@ -11,12 +11,12 @@ import {
   test,
 } from "./support";
 
-test("the anomaly feed explains an alert and triages it", async ({ page, request }) => {
+test("an incident keeps the reasons for each flagged request, collapsed", async ({ page, request }) => {
   await logIn(page, await signUp(request, "anomalies"));
   const tenantId = await tenantIdOf(page);
 
   await page.goto("/anomalies");
-  await expect(page.getByText("Nothing here")).toBeVisible();
+  await expect(page.getByText("No incidents so far")).toBeVisible();
 
   await postAlert(request, tenantId);
   // Sent twice with the same id, it stays one row: redelivery from Kafka is harmless.
@@ -31,13 +31,28 @@ test("the anomaly feed explains an alert and triages it", async ({ page, request
   await postAlert(request, tenantId, redelivered);
 
   await page.reload();
+  // One for the latency and one for the size, since those are two problems.
+  await expect(page.getByTestId("incident-row")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: /Anomalies.*2 active/ })).toBeVisible();
+  await page.getByRole("link", { name: "One route received a request far larger than usual" }).click();
+  await page.getByText("Model details").click();
   const rows = page.getByTestId("anomaly-row");
-  await expect(rows).toHaveCount(2);
-  await expect(page.getByRole("link", { name: /Anomalies.*Open/ })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("request size (8,388,608 bytes)");
+
+  await page.getByRole("link", { name: "All incidents" }).click();
+  await page.getByRole("link", { name: "One route had a request that took far longer than usual" }).click();
+  await expect(page.getByRole("heading", { name: "What to look at next" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  // This alert is like an older consumer's, which has nothing to compare with.
+  await expect(page.getByText("The alert did not say what is usual.")).toBeVisible();
+  // Not shown and not even loaded until someone asks for them.
+  await expect(page.getByTestId("model-details")).not.toHaveAttribute("open");
+  await expect(page.getByTestId("anomaly-row")).toHaveCount(0);
+  await page.getByText("Model details").click();
 
   const row = rows.filter({ hasText: FOREST_MESSAGE });
   await expect(row).toContainText("4.20 s");
-  await row.getByRole("button", { name: FOREST_MESSAGE }).click();
 
   const shap = row.getByRole("list", { name: "SHAP attribution by feature" });
   await expect(shap.getByRole("listitem")).toHaveCount(3);
@@ -47,17 +62,9 @@ test("the anomaly feed explains an alert and triages it", async ({ page, request
   await expect(shap.getByRole("listitem").nth(1)).toContainText("+0.212");
   await expect(shap.getByRole("listitem").nth(1)).toContainText("toward normal");
 
-  await row.getByRole("button", { name: "Acknowledge" }).click();
-  await expect(row).toContainText("Acknowledged");
-
-  await page.getByRole("radio", { name: "Open" }).click();
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText("request size (8,388,608 bytes)");
-
-  await page.getByRole("radio", { name: "Acknowledged" }).click();
-  await expect(rows).toHaveCount(1);
-  await page.reload();
-  await expect(page.getByTestId("anomaly-row").filter({ hasText: FOREST_MESSAGE })).toContainText("Acknowledged");
+  // The incident is what gets triaged, and not each request in it.
+  await expect(row.getByRole("button", { name: /Acknowledge|Resolve|Reopen/ })).toHaveCount(0);
+  await expect(row).not.toContainText("Open");
 });
 
 test("a range guard alert leads with the guard, and labels the bars as the model's view", async ({
@@ -77,6 +84,8 @@ test("a range guard alert leads with the guard, and labels the bars as the model
   await postAlert(request, tenantId, { ...guard, score: -0.03, message: guardMessage("also flagged it") });
 
   await page.goto("/anomalies");
+  await page.getByRole("link", { name: "One route sent responses far larger than usual" }).click();
+  await page.getByText("Model details").click();
   const normal = page.getByTestId("anomaly-row").filter({ hasText: "did not flag it" });
   await normal.getByRole("button").first().click();
 

@@ -4,14 +4,16 @@ import { sql } from "drizzle-orm";
 import app from "../../src/app.js";
 import { db } from "../../src/db/index.js";
 import { redis } from "../../src/redis/client.js";
+import { clearLookupCaches } from "../../src/redis/lookupCache.js";
 
 export const PASSWORD = "correct-horse-battery";
 
-/** Empties all tables and the Redis test db, so each test starts from nothing. */
+/** Empties all tables, the Redis test db and the caches in front of them. */
 export const resetState = async () => {
   await waitForRedis();
-  await db.execute(sql`truncate table tenants, request_logs cascade`);
+  await db.execute(sql`truncate table tenants, request_logs, request_rollups, request_key_rollups cascade`);
   await redis.flushdb();
+  clearLookupCaches();
 };
 
 export const waitForRedis = async () => {
@@ -42,7 +44,7 @@ export const post = (path: string, body?: unknown, ip?: string) =>
 
 const signedIn = (res: Response) => {
   const cookie = res.headers.get("set-cookie")!.split(";")[0];
-  const request = (method: string, path: string, body?: unknown) =>
+  const request = async (method: string, path: string, body?: unknown) =>
     app.request(path, {
       method,
       headers: { "Content-Type": "application/json", Cookie: cookie },
@@ -95,8 +97,11 @@ export const createMember = async (admin: Session, role: string): Promise<Sessio
 
 export const createViewer = (admin: Session) => createMember(admin, "viewer");
 
-export const createApiKey = async (admin: Session): Promise<{ id: string; rawKey: string }> => {
-  const res = await admin.request("POST", "/keys", { name: "test" });
+export const createApiKey = async (
+  admin: Session,
+  settings: Record<string, unknown> = {},
+): Promise<{ id: string; rawKey: string }> => {
+  const res = await admin.request("POST", "/keys", { name: "test", ...settings });
   if (res.status !== 201) throw new Error(`Create key failed: ${res.status}`);
   const body = (await res.json()) as { key: { id: string }; apiKey: string };
   return { id: body.key.id, rawKey: body.apiKey };

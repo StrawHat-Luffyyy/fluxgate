@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# Jobs that need more ask for it themselves.
+permissions:
+  contents: read
+
+# One release at a time, and never stopped halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # Every job in ci.yaml has to pass before anything is built to be published.
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yaml
+
+  # Pushed by digest only. Without a tag, nobody gets one of these by accident.
+  build:
+    name: Build ${{ matrix.image }}
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { image: gateway, context: ., dockerfile: Dockerfile }
+          - { image: frontend, context: ., dockerfile: frontend/Dockerfile }
+          - { image: ai-service, context: ai-service, dockerfile: ai-service/Dockerfile }
+    # Each leg of the matrix sets only its own output.
+    outputs:
+      gateway: ${{ steps.image.outputs.gateway }}
+      frontend: ${{ steps.image.outputs.frontend }}
+      ai-service: ${{ steps.image.outputs.ai-service }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to the registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Registries only accept lowercase names, and the owner's name is not.
+      - name: Name the image
+        id: name
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: echo "name=$REGISTRY/${GITHUB_REPOSITORY,,}-$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # No cache: a cached layer would keep packages that have since been fixed.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          pull: true
+          no-cache: true
+          outputs: type=image,name=${{ steps.name.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Pass on the digest
+        id: image
+        env:
+          IMAGE: ${{ matrix.image }}
+          REFERENCE: ${{ steps.name.outputs.name }}@${{ steps.build.outputs.digest }}
+        run: |
+          echo "$IMAGE=$REFERENCE" >> "$GITHUB_OUTPUT"
+          echo "$REFERENCE" >> "$GITHUB_STEP_SUMMARY"
+
+  # Exactly the images that were pushed. This job cannot change them.
+  scan:
+    name: Scan ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: read
+    strategy:
+      matrix:
+        image: [gateway, frontend, ai-service]
+
+    steps:
+      # The scanner is a container pinned by digest, so there is no action or install script
+      # to trust, and the same command works on any machine. Only vulnerabilities that have a
+      # fix count: failing for the others would block every release without a remedy.
+      - name: Vulnerabilities, high and critical
+        env:
+          IMAGE: ${{ needs.build.outputs[matrix.image] }}
+          GRYPE: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+          GRYPE_REGISTRY_AUTH_AUTHORITY: ${{ env.REGISTRY }}
+          GRYPE_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          GRYPE_REGISTRY_AUTH_PASSWORD: ${{ github.token }}
+        run: |
+          test -n "$IMAGE"
+          docker run --rm \
+            -e GRYPE_REGISTRY_AUTH_AUTHORITY -e GRYPE_REGISTRY_AUTH_USERNAME -e GRYPE_REGISTRY_AUTH_PASSWORD \
+            "$GRYPE" "registry:$IMAGE" --only-fixed --fail-on high
+
+  # Tags all three together, once all three are clean.
+  publish:
+    name: Publish
+    needs: [build, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+
+    steps:
+      - name: Log in to the registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Tag the images and list them for deployment
+        env:
+          GATEWAY_IMAGE: ${{ needs.build.outputs.gateway }}
+          FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
+          AI_SERVICE_IMAGE: ${{ needs.build.outputs.ai-service }}
+        run: |
+          for image in "$GATEWAY_IMAGE" "$FRONTEND_IMAGE" "$AI_SERVICE_IMAGE"; do
+            docker buildx imagetools create "$image" \
+              --tag "${image%@*}:sha-$GITHUB_SHA" --tag "${image%@*}:latest"
+          done
+          # The file that ops/production/compose.yaml and docs/Runbook.md call "images".
+          {
+            echo "GATEWAY_IMAGE=$GATEWAY_IMAGE"
+            echo "FRONTEND_IMAGE=$FRONTEND_IMAGE"
+            echo "AI_SERVICE_IMAGE=$AI_SERVICE_IMAGE"
+          } | tee images >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: images
+          path: images
+          retention-days: 90
+
+  # Off until someone sets the repository variable DEPLOY_ENABLED to "true", because no host
+  # has been chosen. docs/Runbook.md says what else to configure. A required reviewer on the
+  # "production" environment makes this wait for a person.
+  deploy:
+    name: Deploy
+    if: vars.DEPLOY_ENABLED == 'true'
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      packages: read
+    env:
+      GATEWAY_IMAGE: ${{ needs.build.outputs.gateway }}
+
+    steps:
+      - name: Log in to the registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Before the rollout, and if this fails there is none: the old version keeps running on
+      # the old schema. Every migration therefore has to suit the old version as well.
+      - name: Migrate the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          test -n "$DATABASE_URL" || { echo "::error::Set the DATABASE_URL secret"; exit 1; }
+          docker run --rm -e DATABASE_URL "$GATEWAY_IMAGE" node dist/db/migrate.js
+
+      - name: Tell the host to roll out these images
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+          FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
+          AI_SERVICE_IMAGE: ${{ needs.build.outputs.ai-service }}
+        run: |
+          test -n "$DEPLOY_WEBHOOK_URL" || { echo "::error::Set the DEPLOY_WEBHOOK_URL secret"; exit 1; }
+          jq -n '{sha: env.GITHUB_SHA, gateway: env.GATEWAY_IMAGE, frontend: env.FRONTEND_IMAGE, aiService: env.AI_SERVICE_IMAGE}' |
+            curl --fail --silent --show-error --max-time 60 -H 'Content-Type: application/json' -d @- "$DEPLOY_WEBHOOK_URL"

@@ -1,9 +1,12 @@
-import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
-import { formatPercentTick } from "../lib/format";
+import { judgeHealth, judgeTraffic } from "../lib/health";
+import type { Incident, Pulse } from "../lib/types";
 import {
   expect,
   GATEWAY_URL,
+  insertIncident,
+  insertRequestLogs,
+  logCount,
   logIn,
   postAlert,
   signUp,
@@ -11,29 +14,9 @@ import {
   tenantIdOf,
   test,
   viaGateway,
-  withDb,
 } from "./support";
 
 const stat = (page: Page, label: string) => page.getByTestId(`stat-${label}`);
-
-/** Real rows, with a timestamp no live request could have. */
-const insertRequestLog = (tenantId: string, ageSql: string) =>
-  withDb(
-    (sql) => sql`
-      insert into request_logs (
-        request_id, tenant_id, api_key_id, method, route_prefix, status_code, latency_ms,
-        request_bytes, response_bytes, rate_limited, upstream_called, created_at
-      ) values (
-        ${randomUUID()}, ${tenantId}, ${randomUUID()}, 'GET', '/seeded', 200, 50, 0, 100, false, true,
-        now() - ${ageSql}::interval
-      )`,
-  );
-
-const logCount = (tenantId: string) =>
-  withDb(async (sql) => {
-    const [row] = await sql`select count(*)::int as n from request_logs where tenant_id = ${tenantId}`;
-    return row.n as number;
-  });
 
 test("shows the values that known traffic should produce", async ({ page, request }) => {
   const upstream = await startServer((url) =>
@@ -63,23 +46,26 @@ test("shows the values that known traffic should produce", async ({ page, reques
   await page.goto("/overview?range=1h");
   await expect(stat(page, "Requests")).toContainText("15");
   await expect(stat(page, "Requests")).toContainText("last hour");
-  await expect(stat(page, "Error rate")).toContainText("20.0%");
-  await expect(stat(page, "Error rate")).toContainText("3 5xx");
-  await expect(stat(page, "Rate limited")).toContainText("3");
-  await expect(stat(page, "Rate limited")).toContainText("20.0% of requests");
-  await expect(stat(page, "Anomalies")).toContainText("0 open");
+  await expect(stat(page, "Failed")).toContainText("20.0%");
+  await expect(stat(page, "Failed")).toContainText("3 answered 5xx");
+  await expect(stat(page, "Rate limited")).toContainText("20.0%");
+  await expect(stat(page, "Rate limited")).toContainText("3 turned away");
+  // This workspace is minutes old, so there is no earlier hour to compare with.
+  await expect(page.getByTestId("comparison-note")).toContainText("Nothing to compare with yet");
+  await expect(stat(page, "Requests")).not.toContainText(/more|fewer|was/);
 
   // 9 of the 12 upstream calls took at least 100 ms, and a 429 must not count.
   const p95 = Number(/(\d+) ms/.exec((await stat(page, "p95 latency").innerText()) ?? "")?.[1]);
   expect(p95).toBeGreaterThanOrEqual(100);
   expect(p95).toBeLessThan(2000);
 
-  const topRoute = page.getByRole("group", { name: "Top routes" }).getByRole("row", { name: /\/shop/ });
-  await expect(topRoute.getByRole("cell").nth(1)).toHaveText("15");
-  await expect(topRoute.getByRole("cell").nth(2)).toHaveText("3");
+  const route = page.getByRole("group", { name: "Routes by failures" }).getByRole("row", { name: /\/shop/ });
+  await expect(route.getByRole("cell").nth(1)).toHaveText(/^3/);
+  await expect(route.getByRole("cell").nth(2)).toHaveText("3");
+  await expect(route.getByRole("cell").nth(3)).toHaveText("15");
   const consumer = page.getByRole("group", { name: "Top consumers" }).getByRole("row", { name: /known-client/ });
-  await expect(consumer.getByRole("cell").nth(1)).toHaveText("15");
-  await expect(consumer.getByRole("cell").nth(2)).toHaveText("3");
+  await expect(consumer.getByRole("cell").nth(1)).toHaveText("3");
+  await expect(consumer.getByRole("cell").nth(2)).toHaveText("15");
 
   // The chart data adds up to the same totals, wherever the minute boundaries fell.
   await page.getByText("Chart data as a table").click();
@@ -93,10 +79,12 @@ test("shows the values that known traffic should produce", async ({ page, reques
   expect(sum(4)).toBe(3);
 
   // The charts are drawn, and say what they measure.
-  await expect(page.getByRole("figure", { name: /^Requests per minute/ }).locator(".recharts-bar-rectangle").first()).toBeVisible();
+  const flow = page.getByRole("figure", { name: /^Requests per minute: 15 in the last hour, 3 failed and 3 rate limited/ });
+  await expect(flow.locator('[data-mark="failed"]').first()).toBeVisible();
+  await expect(flow.locator('[data-mark="limited"]').first()).toBeVisible();
+  await expect(flow.getByTestId("flow-readout")).toContainText(/Passed\s*9.*Limited\s*3.*Failed\s*3.*Incidents started\s*0/);
   await expect(page.getByRole("figure", { name: /^Latency percentiles/ })).toContainText(" ms");
   await expect(page.getByText("Gateway latency of upstream requests")).toBeVisible();
-  await expect(page.getByText("First and last buckets are partial.").first()).toBeVisible();
 
   await upstream.close();
 });
@@ -105,9 +93,7 @@ test("switching range queries that range, by mouse and by keyboard", async ({ pa
   await logIn(page, await signUp(request, "ranges"));
   const tenantId = await tenantIdOf(page);
   // One row inside each window, and one outside them all.
-  for (const age of ["10 minutes", "3 hours", "2 days", "8 days"]) {
-    await insertRequestLog(tenantId, age);
-  }
+  await insertRequestLogs(tenantId, ["10 minutes", "3 hours", "2 days", "8 days"].map((age) => ({ age })));
 
   await page.goto("/overview");
   const requests = stat(page, "Requests");
@@ -136,12 +122,176 @@ test("switching range queries that range, by mouse and by keyboard", async ({ pa
   );
 });
 
-test("percent ticks have enough decimals for their scale", () => {
-  expect(formatPercentTick(0.45, 0.6)).toBe("45%");
-  expect(formatPercentTick(0.135, 0.18)).toBe("13.5%");
-  expect(formatPercentTick(0.015, 0.06)).toBe("1.5%");
-  expect(formatPercentTick(0.0025, 0.004)).toBe("0.25%");
-  expect(formatPercentTick(0.00025, 0.0004)).toBe("0.025%");
+test("each figure is compared with the period before, when the logs cover it", async ({ page, request }) => {
+  await logIn(page, await signUp(request, "compare"));
+  const tenantId = await tenantIdOf(page);
+  await insertRequestLogs(tenantId, [
+    ...Array.from({ length: 30 }, (_, i) => ({ age: `${20 + (i % 30)} minutes`, status: i < 3 ? 500 : 200, latencyMs: 80 })),
+    ...Array.from({ length: 20 }, (_, i) => ({ age: `${70 + i} minutes`, status: i < 1 ? 500 : 200, latencyMs: 40 })),
+    // Proves that the logs reach back past the start of the hour before.
+    { age: "3 hours" },
+  ]);
+  await page.goto("/overview?range=1h");
+  await expect(stat(page, "Requests")).toContainText("50.0% more");
+  await expect(stat(page, "Failed")).toContainText("10.0%");
+  await expect(stat(page, "Failed")).toContainText("was 5.00%");
+  await expect(stat(page, "p95 latency")).toContainText("80 ms");
+  await expect(stat(page, "p95 latency")).toContainText("was 40 ms");
+  await expect(page.getByTestId("comparison-note")).toContainText("Compared with the hour before");
+
+  await page.getByRole("radio", { name: "7d" }).click();
+  await expect(page.getByTestId("comparison-note")).toContainText("logs are kept for 7 days");
+});
+
+test("the flow is read by keyboard, and its figures open the requests behind them", async ({ page, request }) => {
+  await logIn(page, await signUp(request, "flow"));
+  const tenantId = await tenantIdOf(page);
+  await insertRequestLogs(tenantId, [
+    { age: "3 hours", status: 503, route: "/late" },
+    ...Array.from({ length: 5 }, () => ({ age: "3 hours", route: "/late" })),
+    { age: "10 hours" },
+  ]);
+  // Two flagged requests, and one incident: the chart marks what broke, not each request.
+  await postAlert(request, tenantId);
+  await postAlert(request, tenantId);
+
+  await page.goto("/overview");
+  const flow = page.getByRole("figure", { name: /^Requests per hour/ });
+  const readout = flow.getByTestId("flow-readout");
+  await expect(readout).toContainText("The last 24 hours");
+  await expect(readout).toContainText(/Incidents started\s*1/);
+  await expect(flow.locator('[data-mark="marker"]')).toHaveCount(1);
+
+  const slider = flow.getByRole("slider", { name: "Choose a time" });
+  await slider.focus();
+  await expect(slider).toHaveAttribute("aria-valuetext", /no time chosen/);
+  await page.keyboard.press("End");
+  await expect(slider).toHaveAttribute("aria-valuetext", /0 failed, 1 incidents started/);
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowLeft");
+  await expect(slider).toHaveAttribute("aria-valuetext", /5 passed, 0 limited, 1 failed, 0 incidents started/);
+  await expect(readout).toContainText(/Failed\s*1/);
+
+  await readout.getByRole("link", { name: /Failed/ }).click();
+  await expect(page).toHaveURL(/\/requests\?from=.*&to=.*&status=5xx/);
+  await expect(page.getByTestId("request-row")).toHaveCount(1);
+  await expect(page.getByTestId("request-row")).toContainText("/late");
+});
+
+test.describe("the health statement", () => {
+  const pulse = (recent: Partial<Pulse["recent"]>, lastRequestAt: string | null = new Date().toISOString()): Pulse => ({
+    windowMinutes: 15,
+    recent: { requests: 0, failed: 0, limited: 0, worstRoute: null, ...recent },
+    lastRequestAt,
+    hasProxied: true,
+    openAnomalies: 0,
+    activeIncidents: 0,
+    incidents: [],
+  });
+
+  test("calls traffic healthy only with enough of it to know", () => {
+    expect(judgeTraffic(pulse({}, null))).toMatchObject({ tone: "unknown", title: "No traffic yet" });
+    expect(judgeTraffic(pulse({}))).toMatchObject({ tone: "unknown", title: "No traffic right now" });
+    expect(judgeTraffic(pulse({ requests: 19 }))).toMatchObject({ tone: "unknown" });
+    expect(judgeTraffic(pulse({ requests: 19, failed: 19 }))).toMatchObject({ tone: "unknown", look: "failed" });
+    expect(judgeTraffic(pulse({ requests: 20 }))).toMatchObject({ tone: "ok" });
+  });
+
+  test("grades failures and rate limiting at the shares it states", () => {
+    const worstRoute = { routePrefix: "/pay", failed: 1 };
+    expect(judgeTraffic(pulse({ requests: 1000, failed: 9, worstRoute })).tone).toBe("ok");
+    expect(judgeTraffic(pulse({ requests: 1000, failed: 10, worstRoute })).tone).toBe("warn");
+    expect(judgeTraffic(pulse({ requests: 1000, failed: 49, worstRoute })).tone).toBe("warn");
+    expect(judgeTraffic(pulse({ requests: 1000, failed: 50, worstRoute })).tone).toBe("bad");
+    expect(judgeTraffic(pulse({ requests: 1000, limited: 99 })).tone).toBe("ok");
+    expect(judgeTraffic(pulse({ requests: 1000, limited: 100 }))).toMatchObject({ tone: "warn", look: "limited" });
+    expect(judgeTraffic(pulse({ requests: 100, failed: 6, worstRoute: { routePrefix: "/pay", failed: 6 } })).detail).toContain(
+      "all on /pay",
+    );
+  });
+
+  test("is never healthy while an incident is active", () => {
+    const failing = (status: Incident["status"]) =>
+      ({
+        id: "1", signal: "error_rate", routePrefix: "/Orders", status, detector: "window",
+        statistic: "share", baseline: 0.004, threshold: 0.02, observed: 0.3, peak: 0.4, eventCount: 0,
+      }) as Incident;
+    const healthy = pulse({ requests: 1000 });
+    const busy = (incidents: Incident[], activeIncidents = incidents.length, traffic = healthy) =>
+      judgeHealth({ ...traffic, incidents, activeIncidents });
+    expect(judgeHealth(healthy)).toEqual(judgeTraffic(healthy));
+
+    const title = "/Orders is failing far more than usual";
+    expect(busy([failing("open")])).toMatchObject({ tone: "bad", title });
+    // Someone is on it, but it is still not healthy.
+    expect(busy([failing("acknowledged")])).toMatchObject({ tone: "warn", title });
+    expect(busy([failing("open"), failing("acknowledged")])).toMatchObject({ tone: "bad", title: "2 incidents are active" });
+    expect(busy([failing("acknowledged"), failing("acknowledged")])).toMatchObject({ tone: "warn" });
+    // Only three are sent, so whether the others were acknowledged is not known.
+    expect(busy([failing("acknowledged")], 4)).toMatchObject({ tone: "bad", title: "4 incidents are active" });
+    expect(busy([failing("open")], 0).tone).toBe("bad");
+    // Bad traffic stays bad, and an incident without traffic is still an incident.
+    expect(busy([failing("acknowledged")], 1, pulse({ requests: 100, failed: 50 })).tone).toBe("bad");
+    expect(busy([failing("open")], 1, pulse({}))).toMatchObject({ tone: "bad", title });
+    // The figures of the traffic stay, as evidence.
+    expect(busy([failing("open")]).detail).toBe(judgeTraffic(healthy).detail);
+    // A gateway from before these fields.
+    const older = { ...healthy, activeIncidents: undefined, incidents: undefined } as unknown as Pulse;
+    expect(judgeHealth(older)).toEqual(judgeTraffic(healthy));
+  });
+
+  test("names the active incidents, links to each, and counts the rest", async ({ page, request }) => {
+    await logIn(page, await signUp(request, "named"));
+    const tenantId = await tenantIdOf(page);
+    await insertRequestLogs(tenantId, Array.from({ length: 30 }, () => ({ age: "2 minutes" })));
+    const incident = (route: string, started: string) =>
+      insertIncident(tenantId, { signal: "error_rate", statistic: "share", numbers: [0, 0.02, 0.5, 0.5], route, started });
+    await incident("/one", "40 minutes");
+    await page.goto("/overview");
+    const health = page.getByTestId("health");
+    await expect(health).toHaveAttribute("data-tone", "bad");
+    await expect(health.getByRole("heading")).toHaveText("/one is failing far more than usual");
+    await expect(health).toContainText("30 requests in the last 15 minutes");
+    await expect(health).not.toContainText("healthy");
+
+    for (const route of ["/two", "/three", "/four", "/five"]) await incident(route, "10 minutes");
+    await page.reload();
+    await expect(health.getByRole("heading")).toHaveText("5 incidents are active");
+    await expect(health.getByRole("listitem")).toHaveCount(3);
+    await expect(health.getByRole("list", { name: "Active incidents" })).not.toContainText("/one");
+    await health.getByRole("link", { name: "See 2 more incidents" }).click();
+    await expect(page.getByTestId("incident-row")).toHaveCount(5);
+  });
+
+  test.describe("when it cannot be known", () => {
+    test.use({ expectedHttpErrors: [500] });
+
+    test("a failed load is not reported as health", async ({ page, request }) => {
+      test.setTimeout(120_000);
+      await logIn(page, await signUp(request, "unknown"));
+      const tenantId = await tenantIdOf(page);
+      await insertRequestLogs(tenantId, Array.from({ length: 30 }, () => ({ age: "2 minutes" })));
+      const health = page.getByTestId("health");
+
+      await page.route("**/requests/pulse", (route) => route.fulfill({ status: 500, body: "{}" }));
+      await page.goto("/overview");
+      await expect(health).toHaveAttribute("data-tone", "unknown", { timeout: 20_000 });
+      await expect(health).toContainText("Health unknown");
+      await expect(health).not.toContainText("healthy");
+      // Still so while the next poll is failing, and not back to a loading state.
+      await page.waitForRequest("**/requests/pulse", { timeout: 20_000 });
+      await page.waitForRequest("**/requests/pulse");
+      expect(await health.getAttribute("data-tone", { timeout: 100 })).toBe("unknown");
+
+      await page.unroute("**/requests/pulse");
+      await expect(health).toHaveAttribute("data-tone", "ok", { timeout: 20_000 });
+      await expect(health).toContainText("Traffic is healthy");
+
+      // Losing it later must not leave the old answer standing as the current one.
+      await page.route("**/requests/pulse", (route) => route.fulfill({ status: 500, body: "{}" }));
+      await expect(health).toHaveAttribute("data-tone", "unknown", { timeout: 30_000 });
+      await expect(health).toContainText("it was: traffic is healthy");
+    });
+  });
 });
 
 test.describe("when a refresh fails", () => {
@@ -151,7 +301,7 @@ test.describe("when a refresh fails", () => {
     test.setTimeout(120_000);
     await logIn(page, await signUp(request, "stale"));
     const tenantId = await tenantIdOf(page);
-    await insertRequestLog(tenantId, "10 minutes");
+    await insertRequestLogs(tenantId, [{ age: "10 minutes" }]);
     await postAlert(request, tenantId);
 
     const fail = (route: import("@playwright/test").Route) =>
@@ -175,10 +325,10 @@ test.describe("when a refresh fails", () => {
     await expect(banner).toHaveCount(0, { timeout: 30_000 });
 
     await page.goto("/anomalies");
-    await expect(page.getByTestId("anomaly-row")).toHaveCount(1);
-    await page.route("**/anomalies?*", fail);
+    await expect(page.getByTestId("incident-row")).toHaveCount(1);
+    await page.route("**/incidents?*", fail);
     await expect(banner).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("anomaly-row")).toHaveCount(1);
+    await expect(page.getByTestId("incident-row")).toHaveCount(1);
   });
 
   test("the account area says so if /auth/me fails", async ({ page, request }) => {

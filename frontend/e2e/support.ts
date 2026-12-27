@@ -114,6 +114,92 @@ export async function joinTeam(
   return account;
 }
 
+export interface LogRow {
+  /** A Postgres interval, such as "10 minutes". */
+  age: string;
+  route?: string;
+  method?: string;
+  status?: number;
+  latencyMs?: number;
+  limited?: boolean;
+  proxied?: boolean;
+  apiKeyId?: string;
+  requestBytes?: number;
+}
+
+/** Real rows, with timestamps no live request could have. Returns their ids, in order. */
+export async function insertRequestLogs(tenantId: string, rows: LogRow[]): Promise<string[]> {
+  const ids = rows.map(() => randomUUID() as string);
+  await withDb(
+    (sql) => sql`
+      insert into request_logs (
+        request_id, tenant_id, api_key_id, method, route_prefix, status_code, latency_ms,
+        request_bytes, response_bytes, rate_limited, upstream_called, created_at
+      )
+      select id::uuid, ${tenantId}::uuid, key::uuid, method, route, status, latency, bytes, 100, limited::boolean, proxied::boolean, now() - age::interval
+      from unnest(
+        ${ids}::text[],
+        ${rows.map((row) => row.apiKeyId ?? randomUUID())}::text[],
+        ${rows.map((row) => row.method ?? "GET")}::text[],
+        ${rows.map((row) => row.route ?? "/seeded")}::text[],
+        ${rows.map((row) => row.status ?? (row.limited ? 429 : 200))}::int[],
+        ${rows.map((row) => row.latencyMs ?? 50)}::int[],
+        ${rows.map((row) => String(row.limited ?? false))}::text[],
+        ${rows.map((row) => String(row.proxied ?? !row.limited))}::text[],
+        ${rows.map((row) => row.age)}::text[],
+        ${rows.map((row) => row.requestBytes ?? 0)}::int[]
+      ) as t (id, key, method, route, status, latency, limited, proxied, age, bytes)`,
+  );
+  return ids;
+}
+
+export interface IncidentRow {
+  signal: string;
+  statistic: string;
+  /** Usual, reported from, latest and worst. */
+  numbers: [baseline: number | null, threshold: number | null, observed: number, peak: number];
+  route?: string;
+  detector?: string;
+  summary?: string;
+  eventCount?: number;
+  requestIds?: string[];
+  /** Postgres intervals before now. With an end it is resolved. */
+  started?: string;
+  ended?: string;
+  resolution?: string;
+  resolvedBy?: string;
+  acknowledgedBy?: string;
+}
+
+/** For incidents of last month, or with names that the gateway would not accept. */
+export const insertIncident = (tenantId: string, row: IncidentRow): Promise<string> =>
+  withDb(async (sql) => {
+    const { started = "20 minutes", ended = null, acknowledgedBy = null } = row;
+    const [baseline, threshold, observed, peak] = row.numbers;
+    const status = ended ? "resolved" : acknowledgedBy ? "acknowledged" : "open";
+    const [{ id }] = await sql`
+      insert into incidents (
+        tenant_id, route_prefix, signal, status, detector, summary, statistic, baseline, threshold,
+        observed, peak, event_count, request_ids, started_at, last_seen_at, ended_at, expires_at,
+        resolution, resolved_at, resolved_by, acknowledged_at, acknowledged_by
+      ) values (
+        ${tenantId}, ${row.route ?? "/orders"}, ${row.signal}, ${status}, ${row.detector ?? "window"},
+        ${row.summary ?? "What the detector said"}, ${row.statistic}, ${baseline}, ${threshold},
+        ${observed}, ${peak}, ${row.eventCount ?? 0}, ${sql.json(row.requestIds ?? [])},
+        now() - ${started}::interval, now() - ${ended ?? "0 minutes"}::interval, now() - ${ended}::interval,
+        now() + interval '1 day', ${row.resolution ?? (ended ? "recovered" : null)},
+        now() - ${ended}::interval, ${row.resolvedBy ?? null},
+        ${acknowledgedBy ? sql`now()` : null}, ${acknowledgedBy}
+      ) returning id`;
+    return id as string;
+  });
+
+export const logCount = (tenantId: string) =>
+  withDb(async (sql) => {
+    const [row] = await sql`select count(*)::int as n from request_logs where tenant_id = ${tenantId}`;
+    return row.n as number;
+  });
+
 export async function tenantIdOf(page: Page): Promise<string> {
   const res = await page.request.get(`${GATEWAY_URL}/auth/me`);
   return (await res.json()).user.tenantId;

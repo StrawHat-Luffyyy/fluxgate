@@ -24,6 +24,7 @@ export type AuditAction =
   | "member.role_changed"
   | "member.removed"
   | "key.created"
+  | "key.updated"
   | "key.rotated"
   | "key.revoked"
   | "route.created"
@@ -36,7 +37,8 @@ export type AuditAction =
   | "webhook.secret_rotated"
   | "webhook.tested"
   | "webhook.delivery_retried"
-  | "anomaly.status_changed";
+  | "anomaly.status_changed"
+  | "incident.status_changed";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 

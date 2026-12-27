@@ -27,7 +27,11 @@ FROM node:22-alpine AS runner
 LABEL org.opencontainers.image.title="FluxGate API Gateway" \
       org.opencontainers.image.source="https://github.com/StrawHat-Luffyyy/fluxgate"
 
-RUN apk add --no-cache dumb-init
+# Nothing here runs npm, and its bundled packages are most of what a vulnerability scan
+# would find. The upgrade brings in fixes that are newer than the base image.
+RUN apk upgrade --no-cache && apk add --no-cache dumb-init \
+  && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 RUN addgroup -S fluxgate && adduser -S fluxgate -G fluxgate
 
 WORKDIR /app

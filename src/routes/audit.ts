@@ -1,19 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { AppError } from "../lib/AppError.js";
+import { timeCursor } from "../lib/validate.js";
 import { dashBoardAuth, type DashboardEnv } from "../middleware/dashBoardAuth.js";
 import { requiredRole } from "../middleware/rbac.js";
 import { listAuditEvents } from "../services/audit.service.js";
 
-const cursor = z
-  .string()
-  .max(128)
-  .transform((raw) => raw.split("_"))
-  .pipe(z.tuple([z.iso.datetime(), z.uuid()]))
-  .transform(([createdAt, id]) => ({ createdAt, id }));
-
 const listQuery = z.object({
-  cursor: cursor.optional(),
+  cursor: timeCursor.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 

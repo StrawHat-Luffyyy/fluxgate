@@ -37,6 +37,20 @@ export const parseId = (value: string | undefined, resource: string): string => 
   return result.data;
 };
 
+/** ISO 8601 allows years that Postgres refuses, which would be a 500. */
+export const isStorableDate = (at: Date): boolean => at.getUTCFullYear() >= 1970 && at.getUTCFullYear() <= 9999;
+
+/**
+ * `<time>_<id>` of the last row on a page. The time stays text, because Postgres keeps
+ * microseconds and a JavaScript Date drops them.
+ */
+export const timeCursor = z
+  .string()
+  .max(128)
+  .transform((raw) => raw.split("_"))
+  .pipe(z.tuple([z.iso.datetime().refine((raw) => isStorableDate(new Date(raw))), uuid]))
+  .transform(([createdAt, id]) => ({ createdAt, id }));
+
 export const isUniqueViolation = (err: unknown): boolean => {
   let current = err as { code?: string; cause?: unknown } | undefined;
   while (current) {

@@ -3,19 +3,26 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { apiKeys } from "../db/schema.js";
 import { hashKey } from "../utils/crypto.js";
-import { cacheGet, cacheSet } from "../redis/cache.js";
+import { Flights, lookupCache, type Found } from "../redis/lookupCache.js";
 import { AppError } from "../lib/AppError.js";
 import { clientIpOf } from "../lib/clientIp.js";
 import { apiKeyRejections } from "../monitoring/metrics.js";
+import { recordKeyUse } from "../services/keyUsage.service.js";
+import type { RateLimitConfig } from "./rateLimiter.js";
 import { failureLimiter, tooManyAttempts } from "./throttle.js";
 
 export type Env = {
   Variables: {
     tenantId: string;
     apiKeyId: string;
+    /** A limit for this key alone, if it has one. */
+    keyRateLimit?: RateLimitConfig | null;
     rateLimited?: boolean;
     upstreamCalled?: boolean;
+    upstreamSeconds?: number;
     requestBytes?: number;
+    /** Set by the proxy, which counts what it passes on. Settles when the body has ended. */
+    responseBytes?: number | Promise<number>;
     traceCarrier?: Record<string, string>;
     requestId: string;
   };
@@ -26,98 +33,80 @@ interface CachedKey {
   tenantId: string;
   expiresAt: string | null;
   revokedAt: string | null;
-  checkedAt: number;
+  rateLimit: RateLimitConfig | null;
 }
 
-// An entry is trusted for a minute, then checked again. It is kept for longer so that a
-// real key is still recognised as one: only keys never seen before count as attempts, so
-// a flood of bad keys cannot shut out clients behind the same address.
-const KEY_FRESH_MS = 60_000;
-const KEY_REMEMBERED_SECONDS = 24 * 60 * 60;
-const UNKNOWN_KEY_CACHE_TTL_SECONDS = 30;
-const UNKNOWN_KEY = "unknown";
-export const apiKeyCacheKey = (hash: string) => `fluxgate:apikey:${hash}`;
+/** Keys by hash. */
+export const apiKeyCache = lookupCache<CachedKey>({
+  name: "key",
+  load: async (hash) => {
+    const [record] = await db
+      .select({
+        id: apiKeys.id,
+        tenantId: apiKeys.tenantId,
+        expiresAt: apiKeys.expiresAt,
+        revokedAt: apiKeys.revokedAt,
+        rateLimit: apiKeys.rateLimit,
+      })
+      .from(apiKeys)
+      .where(eq(apiKeys.keyHash, hash))
+      .limit(1);
+    if (!record) return null;
+    return {
+      id: record.id,
+      tenantId: record.tenantId,
+      expiresAt: record.expiresAt?.toISOString() ?? null,
+      revokedAt: record.revokedAt?.toISOString() ?? null,
+      rateLimit: record.rateLimit,
+    };
+  },
+  // Much longer than an answer is used, so that a real key is still recognised as one: only
+  // keys never seen before count as attempts, so a flood of bad keys cannot shut out clients
+  // behind the same address.
+  keepSeconds: 24 * 60 * 60,
+  // Without a database, a key that was checked in the last minute still works.
+  maxStaleMs: 60_000,
+  // Remembering this is safe: keys are random, so a new key never has a hash that someone
+  // already tried.
+  missingForMs: 30_000,
+});
 
 // Per address and minute. Generous, because one address can be a whole office, and a
 // proxy in front of the gateway is one address too unless TRUST_PROXY is set.
 const MAX_KEY_FAILURES = 100;
 const keyFailures = failureLimiter("api-key", MAX_KEY_FAILURES, 60_000);
 
-/** Callers that arrive while the same work is running share its result. */
-const sharing = <T>() => {
-  const running = new Map<string, Promise<T>>();
-  return (id: string, work: () => Promise<T>): Promise<T> => {
-    let result = running.get(id);
-    if (!result) {
-      result = work().finally(() => running.delete(id));
-      running.set(id, result);
-    }
-    return result;
-  };
-};
-const shareQuery = sharing<CachedKey | null>();
-const shareAttempt = sharing<{ key: CachedKey | null; retryAfterMs: number }>();
-
-const queryKey = async (hash: string): Promise<CachedKey | null> => {
-  let record;
+const lookupKey = async (hash: string, found: Found<CachedKey>) => {
   try {
-    [record] = await db
-      .select({
-        id: apiKeys.id,
-        tenantId: apiKeys.tenantId,
-        expiresAt: apiKeys.expiresAt,
-        revokedAt: apiKeys.revokedAt,
-      })
-      .from(apiKeys)
-      .where(eq(apiKeys.keyHash, hash))
-      .limit(1);
+    return await apiKeyCache.resolve(hash, found);
   } catch {
-    // Authentication fails closed: no database and no cache means no access.
+    // Authentication fails closed: no database and no recent answer means no access.
     throw AppError.serviceUnavailable("Authentication is temporarily unavailable", "AUTH_UNAVAILABLE");
   }
-  if (!record) {
-    // Remembering this is safe: keys are random, so a new key never has a hash that
-    // someone already tried.
-    await cacheSet(apiKeyCacheKey(hash), UNKNOWN_KEY, UNKNOWN_KEY_CACHE_TTL_SECONDS);
-    return null;
-  }
-
-  const entry: CachedKey = {
-    id: record.id,
-    tenantId: record.tenantId,
-    expiresAt: record.expiresAt?.toISOString() ?? null,
-    revokedAt: record.revokedAt?.toISOString() ?? null,
-    checkedAt: Date.now(),
-  };
-  await cacheSet(apiKeyCacheKey(hash), JSON.stringify(entry), KEY_REMEMBERED_SECONDS);
-  return entry;
 };
 
-const lookupKey = (hash: string) => shareQuery(hash, () => queryKey(hash));
+const attempts = new Flights<{ key: CachedKey | null; retryAfterMs: number }>();
 
 /** A key not seen before. A burst with one new key is one attempt, not one each. */
-const attemptKey = (ip: string, hash: string) =>
-  shareAttempt(`${ip} ${hash}`, async () => {
+const attemptKey = (ip: string, hash: string, found: Found<CachedKey>) =>
+  attempts.run(`${ip} ${hash}`, async () => {
     const retryAfterMs = await keyFailures.take(ip);
     if (retryAfterMs > 0) return { key: null, retryAfterMs };
     try {
-      const key = await lookupKey(hash);
+      const key = await lookupKey(hash, found);
       if (key) void keyFailures.giveBack(ip);
       return { key, retryAfterMs };
     } catch (err) {
       void keyFailures.giveBack(ip); // Our outage, not a failed attempt.
       throw err;
     }
-  });
+  }).result;
 
 const authenticate = async (ip: string, hash: string) => {
-  const cached = await cacheGet(apiKeyCacheKey(hash));
-  if (!cached) return attemptKey(ip, hash);
-  if (cached === UNKNOWN_KEY) return { key: null, retryAfterMs: await keyFailures.take(ip) };
-
-  const entry = JSON.parse(cached) as CachedKey;
-  const fresh = Date.now() - entry.checkedAt < KEY_FRESH_MS;
-  return { key: fresh ? entry : await lookupKey(hash), retryAfterMs: 0 };
+  const found = await apiKeyCache.peek(hash);
+  if (!found.known) return attemptKey(ip, hash, found);
+  if (found.entry?.value === null) return { key: null, retryAfterMs: await keyFailures.take(ip) };
+  return { key: await lookupKey(hash, found), retryAfterMs: 0 };
 };
 
 export const authMiddleware = createMiddleware<Env>(async (c, next) => {
@@ -145,5 +134,7 @@ export const authMiddleware = createMiddleware<Env>(async (c, next) => {
 
   c.set("tenantId", key.tenantId);
   c.set("apiKeyId", key.id);
+  c.set("keyRateLimit", key.rateLimit);
+  recordKeyUse(key.id);
   await next();
 });

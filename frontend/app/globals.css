@@ -4,6 +4,13 @@
    so "system" can resolve without a flash and an explicit choice can override it. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* Phones, and anything else worked with a finger. Controls grow to 44px there. */
+@custom-variant touch {
+  @media (pointer: coarse), (width < 40rem) {
+    @slot;
+  }
+}
+
 :root {
   color-scheme: light;
 
@@ -38,12 +45,15 @@
   --bad-soft: oklch(0.96 0.02 27);
   --neutral-soft: oklch(0.95 0.004 250);
 
-  /* Charts: categorical slots validated for colorblind separation, plus status marks. */
+  /* Charts: categorical slots validated for colorblind separation. */
   --chart-1: #2a78d6;
   --chart-2: #eb6834;
   --chart-3: #1baf7a;
-  --chart-warn: #eda100;
-  --chart-bad: #d03b3b;
+  /* What became of a request. These touch each other in the flow, so they are validated
+     together: colorblind separation, and 3:1 against the surface. */
+  --flow-passed: #2a78d6;
+  --flow-limited: #c98500;
+  --flow-failed: #d03b3b;
   --chart-grid: oklch(0.93 0.003 250);
 
   --elevation: 0 1px 2px oklch(0.2 0.01 255 / 0.06), 0 12px 32px -8px oklch(0.2 0.01 255 / 0.18);
@@ -81,8 +91,9 @@
   --chart-1: #3987e5;
   --chart-2: #d95926;
   --chart-3: #199e70;
-  --chart-warn: #c98500;
-  --chart-bad: #e66767;
+  --flow-passed: #3987e5;
+  --flow-limited: #c89400;
+  --flow-failed: #dc4646;
   --chart-grid: oklch(0.25 0.005 255);
 
   --elevation: 0 1px 2px oklch(0 0 0 / 0.4), 0 16px 40px -8px oklch(0 0 0 / 0.65);
@@ -110,6 +121,9 @@
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);
   --color-neutral-soft: var(--neutral-soft);
+  --color-flow-passed: var(--flow-passed);
+  --color-flow-limited: var(--flow-limited);
+  --color-flow-failed: var(--flow-failed);
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
@@ -234,6 +248,10 @@ dialog.fg-modal[open] {
 dialog.fg-drawer[open] {
   animation: fg-slide 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
+/* An inline panel or a completed step arriving, as opposed to data refreshing. */
+.fg-arrive {
+  animation: fg-rise 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
 @keyframes fg-rise {
   from {
     opacity: 0;
@@ -243,6 +261,11 @@ dialog.fg-drawer[open] {
 @keyframes fg-slide {
   from {
     transform: translateX(-100%);
+  }
+}
+@keyframes fg-fade {
+  from {
+    opacity: 0;
   }
 }
 
@@ -257,14 +280,24 @@ dialog.fg-drawer[open] {
   }
 }
 
+/* Nothing moves, but nothing is hidden either: what arrived still fades in, a control still
+   changes colour, and work in progress still pulses. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
-  ::after,
-  dialog[open] {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  ::after {
+    transition-property: color, background-color, border-color, opacity, fill, stroke !important;
+  }
+  dialog.fg-modal[open],
+  dialog.fg-drawer[open],
+  .fg-arrive {
+    animation: fg-fade 150ms ease-out;
+  }
+  .animate-spin {
+    animation: fg-pulse 1.6s ease-in-out infinite;
+  }
+  .fg-skeleton {
+    animation: none;
   }
 }
 

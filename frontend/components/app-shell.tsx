@@ -1,82 +1,42 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
-import {
-  Activity,
-  BellRing,
-  CircleUser,
-  Gauge,
-  KeyRound,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Monitor,
-  Moon,
-  Route,
-  Sun,
-  Users,
-  Webhook,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { BellRing, LogOut, Menu, Monitor, Moon, Search, Sun, X, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { CommandPalette } from "@/components/command-palette";
 import { Logo } from "@/components/logo";
+import { SetupStrip } from "@/components/setup";
 import { IconButton } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { moveRadioWithArrows } from "@/components/ui/switch";
-import { api, errorMessage } from "@/lib/api";
-import { useHasOpenAnomaly, useHealth, useMe } from "@/lib/queries";
+import { navFor } from "@/lib/nav";
+import { useHealth, useMe, usePulse } from "@/lib/queries";
+import { useSignOut } from "@/lib/session";
 import { setTheme, useThemeChoice, type ThemeChoice } from "@/lib/theme";
-
-const NAV: { heading?: string; items: { href: string; label: string; icon: LucideIcon }[] }[] = [
-  { items: [{ href: "/overview", label: "Overview", icon: LayoutDashboard }] },
-  {
-    heading: "Traffic",
-    items: [
-      { href: "/routes", label: "Routes", icon: Route },
-      { href: "/keys", label: "API keys", icon: KeyRound },
-      { href: "/rate-limit", label: "Rate limit", icon: Gauge },
-    ],
-  },
-  {
-    heading: "Signals",
-    items: [
-      { href: "/anomalies", label: "Anomalies", icon: Activity },
-      { href: "/webhooks", label: "Webhooks", icon: Webhook },
-    ],
-  },
-  {
-    heading: "Workspace",
-    items: [
-      { href: "/team", label: "Team", icon: Users },
-      { href: "/account", label: "Account", icon: CircleUser },
-    ],
-  },
-];
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const { data: hasOpen } = useHasOpenAnomaly();
+  const { data: me } = useMe();
+  const incidents = usePulse().data?.activeIncidents ?? 0;
   return (
     <nav aria-label="Main" className="flex flex-col gap-4">
-      {NAV.map((group, index) => (
+      {navFor(me?.role === "admin").map((group, index) => (
         <div key={group.heading ?? index}>
           {group.heading && (
             <div className="px-2 pb-1 text-xs font-medium text-fg-3">{group.heading}</div>
           )}
           <ul className="flex flex-col gap-px">
             {group.items.map(({ href, label, icon: Icon }) => {
-              const active = pathname === href;
+              const here = pathname === href;
+              const active = here || pathname.startsWith(`${href}/`);
               return (
                 <li key={href}>
                   <Link
                     href={href}
                     onClick={onNavigate}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors ${
+                    aria-current={here ? "page" : active ? "true" : undefined}
+                    className={`flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors touch:h-11 ${
                       active
                         ? "bg-neutral-soft font-medium text-fg"
                         : "text-fg-2 hover:bg-hover hover:text-fg"
@@ -84,10 +44,10 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
                   >
                     <Icon aria-hidden className="size-4" />
                     {label}
-                    {href === "/anomalies" && hasOpen && (
+                    {href === "/anomalies" && incidents > 0 && (
                       <span className="ml-auto inline-flex items-center gap-1 text-xs text-bad">
                         <BellRing aria-hidden className="size-3" />
-                        Open
+                        {incidents >= 100 ? "99+" : incidents} active
                       </span>
                     )}
                   </Link>
@@ -161,7 +121,7 @@ function ThemeSwitcher() {
           aria-label={label}
           title={label}
           onClick={() => setTheme(value)}
-          className={`inline-flex size-6 items-center justify-center rounded-sm transition-colors ${
+          className={`inline-flex size-6 items-center justify-center rounded-sm transition-colors touch:size-11 ${
             choice === value ? "bg-neutral-soft text-fg" : "text-fg-3 hover:text-fg"
           }`}
         >
@@ -174,13 +134,7 @@ function ThemeSwitcher() {
 
 function Identity() {
   const { data: me, isError, refetch } = useMe();
-  const logout = useMutation({
-    mutationFn: () => api("/auth/logout", { method: "POST" }),
-    // A full navigation, so no cached data survives into another session.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    onSuccess: () => window.location.assign("/login"),
-    onError: (err) => toast.error(errorMessage(err)),
-  });
+  const signOut = useSignOut();
   return (
     <div className="flex items-center gap-2">
       <div className="min-w-0 flex-1" data-testid="identity">
@@ -197,7 +151,7 @@ function Identity() {
             <button
               type="button"
               onClick={() => refetch()}
-              className="min-h-6 text-xs text-fg-2 underline hover:text-fg"
+              className="min-h-6 text-xs text-fg-2 underline hover:text-fg touch:min-h-11"
             >
               Try again
             </button>
@@ -211,8 +165,8 @@ function Identity() {
       </div>
       <IconButton
         label="Sign out"
-        onClick={() => logout.mutate()}
-        disabled={logout.isPending}
+        onClick={() => signOut.mutate()}
+        disabled={signOut.isPending}
       >
         <LogOut aria-hidden className="size-4" />
       </IconButton>
@@ -234,13 +188,41 @@ function WorkspaceName() {
   );
 }
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
+const noSubscription = () => () => {};
+
+function FindButton({ onClick }: { onClick: () => void }) {
+  const mac = useSyncExternalStore(noSubscription, isMac, () => false);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
+      className="mb-4 flex h-8 items-center gap-2 rounded-md border border-line-strong bg-surface px-2 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+    >
+      <Search aria-hidden className="size-4" />
+      Find or go to
+      <kbd aria-hidden className="ml-auto font-sans text-xs text-fg-3">
+        {mac ? "⌘K" : "Ctrl K"}
+      </kbd>
+    </button>
+  );
+}
+
+function SidebarContent({
+  onNavigate,
+  onFind,
+}: {
+  onNavigate?: () => void;
+  onFind?: () => void;
+}) {
   return (
     <>
       <div className="px-2 pb-4">
         <Logo />
         <WorkspaceName />
       </div>
+      {onFind && <FindButton onClick={onFind} />}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <NavLinks onNavigate={onNavigate} />
       </div>
@@ -271,7 +253,7 @@ function MobileDrawer({ onClose }: { onClose: () => void }) {
     <dialog
       ref={ref}
       aria-label="Navigation"
-      className="fg-drawer m-0 h-dvh max-h-none w-64 max-w-[85vw] border-r border-line bg-sunken"
+      className="fg-drawer m-0 h-dvh max-h-none w-72 max-w-[85vw] border-r border-line bg-sunken"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -292,6 +274,20 @@ function MobileDrawer({ onClose }: { onClose: () => void }) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [finding, setFinding] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const modifier = isMac() ? event.metaKey : event.ctrlKey;
+      if (!modifier || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      // Not over another dialog, which could be showing a secret for the only time.
+      setFinding((open) => !open && document.querySelector("dialog[open]") === null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div className="min-h-dvh lg:pl-60">
       <a
@@ -302,7 +298,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
 
       <aside className="fixed inset-y-0 left-0 hidden w-60 flex-col border-r border-line bg-sunken p-3 lg:flex">
-        <SidebarContent />
+        <SidebarContent onFind={() => setFinding(true)} />
       </aside>
 
       <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b border-line bg-sunken px-3 lg:hidden">
@@ -310,10 +306,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Menu aria-hidden className="size-4" />
         </IconButton>
         <Logo className="text-sm" />
+        <IconButton label="Find or go to" onClick={() => setFinding(true)} className="ml-auto">
+          <Search aria-hidden className="size-4" />
+        </IconButton>
       </header>
       {drawerOpen && <MobileDrawer onClose={() => setDrawerOpen(false)} />}
+      {finding && <CommandPalette onClose={() => setFinding(false)} />}
 
       <main id="main" className="mx-auto max-w-[1200px] px-4 py-5 sm:px-6 lg:py-6">
+        <SetupStrip />
         {children}
       </main>
     </div>

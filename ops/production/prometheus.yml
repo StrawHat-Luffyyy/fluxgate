@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+# No Alertmanager is configured, because where to send alerts is yours to choose. Until you
+# add an `alerting` section, they are only visible in Prometheus.
+
+scrape_configs:
+  - job_name: fluxgate-gateway
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/metrics_token
+    static_configs:
+      - targets: ["gateway:3000"]
+
+  - job_name: fluxgate-consumer
+    static_configs:
+      - targets: ["ai-service:8090"]

@@ -1,6 +1,6 @@
 import { BlockList, isIP } from "node:net";
 import { lookup as dnsLookup, promises as dns, type LookupAddress } from "node:dns";
-import { Agent, fetch as undiciFetch, type RequestInit } from "undici";
+import { Agent, fetch as undiciFetch, request as undiciRequest, type Dispatcher, type RequestInit } from "undici";
 import { env } from "../config/env.js";
 import { AppError } from "./AppError.js";
 
@@ -129,18 +129,44 @@ const dispatcher = new Agent({
   connect: env.ALLOW_PRIVATE_TARGETS ? {} : { lookup: guardedLookup as never },
 });
 
+/** Socket lookup is skipped for literal IPs, so they are checked here. */
+const isBlockedLiteral = (url: URL) => {
+  const host = hostOf(url);
+  return !env.ALLOW_PRIVATE_TARGETS && isIP(host) !== 0 && isPrivateAddress(host);
+};
+
 /**
- * All outbound requests to tenant-supplied URLs go through here. Redirects are
- * never followed: a public URL could otherwise redirect to a private one.
+ * All outbound requests to tenant-supplied URLs go through here or `guardedRequest`.
+ * Redirects are never followed: a public URL could otherwise redirect to a private one.
  */
 export const guardedFetch = (rawUrl: string, init: RequestInit = {}) => {
   const url = parseTarget(rawUrl);
-  // Socket lookup is skipped for literal IPs, so they are checked here.
-  const host = hostOf(url);
-  if (!env.ALLOW_PRIVATE_TARGETS && isIP(host) && isPrivateAddress(host)) {
-    return Promise.reject(new BlockedTargetError(host));
-  }
+  if (isBlockedLiteral(url)) return Promise.reject(new BlockedTargetError(hostOf(url)));
   return undiciFetch(url, { redirect: "manual", ...init, dispatcher });
+};
+
+// Ports of protocols that could take an HTTP request for commands of their own, such as
+// SMTP. fetch() refuses them by itself: https://fetch.spec.whatwg.org/#port-blocking
+const BAD_PORTS = new Set(
+  [
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104,
+    109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526,
+    530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045,
+    4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+  ].map(String),
+);
+
+/**
+ * For the proxy. Same checks as `guardedFetch`, and redirects are not followed either, but
+ * the body comes as the upstream sent it, still compressed, and without the cost of fetch.
+ */
+export const guardedRequest = async (
+  rawUrl: string,
+  options: Pick<Dispatcher.RequestOptions, "method" | "headers" | "body" | "signal">,
+) => {
+  const url = parseTarget(rawUrl);
+  if (isBlockedLiteral(url) || BAD_PORTS.has(url.port)) throw new BlockedTargetError(url.host);
+  return undiciRequest(url, { ...options, dispatcher });
 };
 
 export const closeOutboundConnections = () => dispatcher.close();

@@ -1,4 +1,18 @@
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000";
+/**
+ * Where the browser finds the gateway. The server reads it from the environment when it
+ * starts, so one image works in any environment, and passes it on in <html data-api-url>.
+ * NEXT_PUBLIC_API_URL is the build-time fallback, for `next dev` and `next start`.
+ */
+const runtimeUrl =
+  typeof document === "undefined"
+    ? process.env.PUBLIC_API_URL
+    : document.documentElement.dataset.apiUrl;
+
+export const API_BASE_URL = (
+  runtimeUrl ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  "http://localhost:3000"
+).replace(/\/+$/, "");
 
 export class ApiError extends Error {
   constructor(

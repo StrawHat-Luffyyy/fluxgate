@@ -25,7 +25,7 @@ const pathPrefix = z
 const targetUrl = z.url().max(2048);
 
 // refillRate has a floor: the Lua scripts divide by it and pass the result to EXPIRE.
-const rateLimitSchema = z.object({
+export const rateLimitSchema = z.object({
   strategy: z.enum(["token_bucket", "leaky_bucket", "sliding_window"]),
   capacity: z.number().int().min(1).max(1_000_000),
   refillRate: z.number().min(0.001).max(1_000_000),

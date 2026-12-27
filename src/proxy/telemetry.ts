@@ -46,6 +46,13 @@ export const telemetryMiddleware = createMiddleware<Env>(async (c, next) => {
       traceCarrier,
     );
 
+  const sent = c.get("responseBytes");
+  if (sent !== undefined) {
+    if (typeof sent === "number") emit(sent);
+    else void sent.then(emit);
+    return;
+  }
+
   const { body, status, headers } = c.res;
   // Hono runs HEAD as GET and discards the body, so a wrapped stream would never
   // be read and telemetry would never fire.

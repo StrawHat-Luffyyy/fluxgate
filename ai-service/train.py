@@ -99,7 +99,8 @@ def main(argv=None) -> int:
     parser.add_argument("--csv", help="exported real traffic; default is synthetic data")
     parser.add_argument("--version", help="version label, e.g. v3-custom (default: auto)")
     parser.add_argument("--rows", type=int, default=20000, help="synthetic rows (default 20000)")
-    parser.add_argument("--contamination", type=float, default=0.01)
+    # The forest only supports the other detectors, so it should rarely speak.
+    parser.add_argument("--contamination", type=float, default=0.001)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
     args = parser.parse_args(argv)

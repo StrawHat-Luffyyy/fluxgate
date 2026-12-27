@@ -1,0 +1,29 @@
+# For trying a deployment out on one machine: adds an upstream and webhook receiver that
+# the gateway can reach at http://203.0.113.10:4000. That range is reserved for
+# documentation, so it counts as public and the SSRF guard stays on, but it is nobody's.
+services:
+  # Loopback only: anyone who can reach a deployment can sign up on it.
+  proxy:
+    ports: !override
+      - "127.0.0.1:${HTTP_PORT:-80}:80"
+      - "127.0.0.1:${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
+
+  gateway:
+    networks: { edge: {}, data: {}, outside: {} }
+
+  rehearsal-upstream:
+    # Not the gateway's image, so that an upgrade or rollback leaves it running.
+    image: node:22-alpine
+    command: ["node", "/upstream.mjs"]
+    volumes:
+      - ./rehearsal-upstream.mjs:/upstream.mjs:ro
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:4000/"]
+      interval: 5s
+    networks:
+      outside: { ipv4_address: 203.0.113.10 }
+
+networks:
+  outside:
+    internal: true
+    ipam: { config: [{ subnet: 203.0.113.0/24 }] }

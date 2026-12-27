@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -7,11 +8,13 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { RateLimitConfig } from "../middleware/rateLimiter.js";
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -34,6 +37,12 @@ export const apiKeys = pgTable("api_keys", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  // Behind by up to a minute, see keyUsage.service.ts.
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  // A limit for this key alone, on top of the tenant's.
+  rateLimit: jsonb("rate_limit").$type<RateLimitConfig>(),
+  // The key that this one was rotated to. It may still work until expires_at.
+  replacedBy: uuid("replaced_by"),
 }, (table) => [index("api_keys_tenant_idx").on(table.tenantId)]);
 
 export const gatewayRoutes = pgTable(
@@ -183,13 +192,23 @@ export const webhookDeliveries = pgTable(
     attempts: integer("attempts").notNull().default(0),
     lastStatusCode: integer("last_status_code"),
     lastError: text("last_error"),
+    // When a pending row is due. The queue does the timing; the sweeper uses this to find
+    // rows that the queue has lost, which are the ones well past it.
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },
   (table) => [
     index("webhook_deliveries_tenant_created_idx").on(table.tenantId, table.createdAt),
-    index("webhook_deliveries_status_updated_idx").on(table.status, table.updatedAt),
+    // Partial, so they stay as small as the backlog: for the sweeper, and for the age of
+    // the oldest pending delivery.
+    index("webhook_deliveries_pending_due_idx")
+      .on(table.nextAttemptAt)
+      .where(sql`${table.status} = 'pending'`),
+    index("webhook_deliveries_pending_created_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'pending'`),
     // Without it, deleting an endpoint scans the whole table to cascade.
     index("webhook_deliveries_endpoint_idx").on(table.endpointId),
     // For retention, which deletes by age across tenants.
@@ -215,7 +234,7 @@ export const rateLimitConfigs = pgTable("rate_limit_configs", {
 });
 
 // One row per authenticated gateway request. Kept for RETENTION_DAYS, see
-// telemetry/requestLogWriter.ts.
+// telemetry/retention.ts.
 export const requestLogs = pgTable(
   "request_logs",
   {
@@ -241,6 +260,99 @@ export const requestLogs = pgTable(
   ],
 );
 
+// Hourly totals of request_logs, for charts longer than an hour. A trigger on request_logs
+// adds to both tables in the transaction that inserts the rows, so they always agree. The
+// trigger is only in the migration: Drizzle does not know about it, and `db:push` leaves it out.
+export const requestRollups = pgTable(
+  "request_rollups",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    routePrefix: text("route_prefix").notNull(),
+    // Within 2.5% of the real latency, then rounded to a whole number. This keeps an hour to
+    // a few hundred rows per route, and still allows percentiles over any set of rows. -1 if
+    // no upstream was called.
+    latencyMs: integer("latency_ms").notNull(),
+    requests: integer("requests").notNull(),
+    errors: integer("errors").notNull(),
+    rateLimited: integer("rate_limited").notNull(),
+    // Exact, for the average.
+    latencySum: bigint("latency_sum", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.hour, table.routePrefix, table.latencyMs] }),
+    index("request_rollups_hour_idx").on(table.hour),
+  ],
+);
+
+export const requestKeyRollups = pgTable(
+  "request_key_rollups",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    apiKeyId: uuid("api_key_id").notNull(),
+    requests: integer("requests").notNull(),
+    rateLimited: integer("rate_limited").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.hour, table.apiKeyId] }),
+    index("request_key_rollups_hour_idx").on(table.hour),
+  ],
+);
+
+export const incidentStatusEnum = pgEnum("incident_status", ["open", "acknowledged", "resolved"]);
+
+export const incidents = pgTable(
+  "incidents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .references(() => tenants.id, { onDelete: "cascade" })
+      .notNull(),
+    // Empty when the alert did not name a route, as from an older consumer. Not null,
+    // because the unique index below would let any number of nulls through.
+    routePrefix: text("route_prefix").notNull(),
+    signal: text("signal").notNull(),
+    status: incidentStatusEnum("status").notNull().default("open"),
+    detector: text("detector").notNull(),
+    summary: text("summary").notNull(),
+    // What the numbers below measure: "share", "p50", "p90", "requests_per_minute", a feature.
+    statistic: text("statistic").notNull(),
+    baseline: doublePrecision("baseline"),
+    threshold: doublePrecision("threshold"),
+    observed: doublePrecision("observed").notNull(),
+    peak: doublePrecision("peak").notNull(),
+    // Flagged requests. Stays 0 for a window detector, which judges minutes.
+    eventCount: bigint("event_count", { mode: "number" }).notNull().default(0),
+    requestIds: jsonb("request_ids").$type<string[]>().notNull(),
+    // These three are event time, from the requests themselves.
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    // The incident resolves itself if nothing more is heard of it by then.
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolution: text("resolution"),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+    acknowledgedBy: text("acknowledged_by"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // What makes opening an incident idempotent, whatever the consumer or a second
+    // gateway does.
+    uniqueIndex("incidents_one_open_idx")
+      .on(table.tenantId, table.routePrefix, table.signal)
+      .where(sql`status <> 'resolved'`),
+    index("incidents_key_created_idx").on(table.tenantId, table.routePrefix, table.signal, table.createdAt),
+    index("incidents_tenant_started_idx").on(table.tenantId, table.startedAt, table.id),
+    index("incidents_expiry_idx").on(table.expiresAt).where(sql`status <> 'resolved'`),
+    // For retention, which deletes by age across tenants.
+    index("incidents_resolved_idx").on(table.resolvedAt),
+  ],
+);
+
 export const anomalyStatusEnum = pgEnum("anomaly_status", [
   "open",
   "acknowledged",
@@ -254,6 +366,8 @@ export const anomalies = pgTable(
     tenantId: uuid("tenant_id")
       .references(() => tenants.id, { onDelete: "cascade" })
       .notNull(),
+    // The incident this request is evidence of. Null for rows from before incidents.
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "set null" }),
     requestId: text("request_id").notNull(),
     status: anomalyStatusEnum("status").notNull().default("open"),
     detector: text("detector").notNull(),
@@ -273,5 +387,6 @@ export const anomalies = pgTable(
     index("anomalies_tenant_detected_idx").on(table.tenantId, table.detectedAt),
     // For retention, which deletes by age across tenants.
     index("anomalies_detected_idx").on(table.detectedAt),
+    index("anomalies_incident_idx").on(table.incidentId),
   ],
 );

@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "cross-env NODE_ENV=development tsx watch src/server.ts",
     "build": "tsc",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "lint": "eslint src tests scripts",
     "start": "node dist/server.js",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
@@ -52,8 +54,10 @@
     "@vitest/coverage-v8": "^4.1.12",
     "cross-env": "^10.1.0",
     "drizzle-kit": "^0.31.10",
+    "eslint": "^9.39.5",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.63.0",
     "vite": "^8.1.7",
     "vitest": "^4.1.12"
   }

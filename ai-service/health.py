@@ -1,4 +1,4 @@
-"""Health state and a tiny stdlib HTTP server exposing GET /health."""
+"""Health state and a tiny stdlib HTTP server exposing GET /health and GET /metrics."""
 
 from __future__ import annotations
 
@@ -8,10 +8,14 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
+from metrics import Metrics
+
 
 class HealthState:
     def __init__(self, model_version: str = ""):
         self._lock = threading.Lock()
+        self.metrics = Metrics()
+        self.metrics.set("model_info", 1, version=model_version)
         self.model_version = model_version
         self.started = False
         self.fatal = False
@@ -36,6 +40,12 @@ class HealthState:
     def message_seen(self) -> None:
         with self._lock:
             self.last_message_at = datetime.now(timezone.utc).timestamp()
+
+    def render_metrics(self) -> str:
+        self.metrics.set("alerts_failing", self.alerts_failing)
+        self.metrics.set("kafka_connected", self.kafka_connected)
+        self.metrics.set("last_message_timestamp_seconds", self.last_message_at or 0)
+        return self.metrics.render()
 
     def snapshot(self) -> tuple[int, dict]:
         """Return (http_status, body). 503 if the loop is not running or hit a fatal error."""
@@ -65,13 +75,18 @@ class HealthState:
 def make_handler(state: HealthState):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 (stdlib naming)
-            if self.path.split("?", 1)[0] != "/health":
+            path = self.path.split("?", 1)[0]
+            if path == "/health":
+                code, body = state.snapshot()
+                data, content_type = json.dumps(body).encode("utf-8"), "application/json"
+            elif path == "/metrics":
+                code, content_type = 200, "text/plain; version=0.0.4; charset=utf-8"
+                data = state.render_metrics().encode("utf-8")
+            else:
                 self.send_error(404)
                 return
-            code, body = state.snapshot()
-            data = json.dumps(body).encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
