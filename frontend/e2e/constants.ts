@@ -2,8 +2,9 @@
 // tests, which talk to that gateway and its database directly. All of it is local and
 // made up for this suite; none of it protects anything.
 
-export const GATEWAY_PORT = 3005;
-export const FRONTEND_PORT = 3006;
+// Every override in this file is for running beside another checkout.
+export const GATEWAY_PORT = Number(process.env.UI_TEST_GATEWAY_PORT ?? 3005);
+export const FRONTEND_PORT = Number(process.env.UI_TEST_FRONTEND_PORT ?? 3006);
 export const GATEWAY_URL = `http://localhost:${GATEWAY_PORT}`;
 export const FRONTEND_URL = `http://localhost:${FRONTEND_PORT}`;
 
@@ -16,7 +17,6 @@ const localTestDatabase = (url: string) => {
   return url;
 };
 
-// The overrides are for running beside another checkout, with containers on other ports.
 export const DATABASE_URL = localTestDatabase(
   process.env.UI_TEST_DATABASE_URL ?? "postgresql://fluxgate:fluxgate@localhost:5432/fluxgate_ui_test",
 );
