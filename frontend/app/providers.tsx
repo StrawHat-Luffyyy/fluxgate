@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Toaster } from "sonner";
 import { ApiError } from "@/lib/api";
 import { queryKeys } from "@/lib/queries";
+import { isSigningOut } from "@/lib/session";
 import { useThemeChoice } from "@/lib/theme";
 
 /** A 401 anywhere means the session ended, so go to login and come back afterwards. */
@@ -14,7 +15,7 @@ const redirectOnExpiredSession = (err: unknown) => {
   if (["/login", "/signup", "/accept"].includes(pathname)) return;
   // A full navigation, so no cached data survives into another session.
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-  window.location.assign(`/login?next=${encodeURIComponent(pathname + search)}`);
+  window.location.assign(isSigningOut() ? "/login" : `/login?next=${encodeURIComponent(pathname + search)}`);
 };
 
 const makeClient = () => {
