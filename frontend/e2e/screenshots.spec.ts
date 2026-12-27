@@ -204,6 +204,9 @@ test("every page, desktop and mobile, light and dark", async ({ page, request, b
     await fresh.setViewportSize(viewport);
     for (const theme of THEMES) {
       await fresh.addInitScript((value) => localStorage.setItem("fluxgate-theme", value), theme);
+      await fresh.goto("/");
+      await fresh.getByRole("img", { name: /The Requests page/ }).scrollIntoViewIfNeeded();
+      await shoot(fresh, `landing-${device}-${theme}`);
       await fresh.goto("/login");
       await shoot(fresh, `login-${device}-${theme}`);
       await fresh.goto("/signup");
