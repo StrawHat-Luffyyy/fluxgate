@@ -177,6 +177,30 @@ test("the flow is read by keyboard, and its figures open the requests behind the
   await expect(page.getByTestId("request-row")).toContainText("/late");
 });
 
+test("the times below the flow never overlap, and stay inside it", async ({ page, request }) => {
+  await logIn(page, await signUp(request, "flowtimes"));
+  await insertRequestLogs(await tenantIdOf(page), [{ age: "10 minutes" }, { age: "3 hours" }]);
+  for (const range of ["1h", "24h", "7d"]) {
+    await page.goto(`/overview?range=${range}`);
+    const labels = page.getByRole("figure", { name: /^Requests per/ }).locator("[data-time-label]");
+    for (const width of [320, 360, 768, 1024, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      const problems = () =>
+        labels.evaluateAll((all) => {
+          const chart = all[0].closest("svg")!.getBoundingClientRect();
+          const boxes = all.map((label) => label.getBoundingClientRect());
+          return boxes.flatMap(({ left, right }, i) => [
+            ...(i > 0 && left < boxes[i - 1].right + 4 ? [`${all[i - 1].textContent} | ${all[i].textContent}`] : []),
+            ...(left < chart.left || right > chart.right ? [`${all[i].textContent} is cut off`] : []),
+          ]);
+        });
+      // One time alone gives no sense of scale.
+      await expect(labels.nth(1)).toBeVisible();
+      await expect.poll(problems, { message: `${range} at ${width} px` }).toEqual([]);
+    }
+  }
+});
+
 test.describe("the health statement", () => {
   const pulse = (recent: Partial<Pulse["recent"]>, lastRequestAt: string | null = new Date().toISOString()): Pulse => ({
     windowMinutes: 15,
