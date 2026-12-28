@@ -32,6 +32,8 @@ const MIN_BELOW = 22;
 const MIN_MARK = 3;
 const GAP = 2;
 const POST_HEIGHT = 18;
+/** Between two times on the axis. */
+const LABEL_GAP = 16;
 
 interface Dot {
   x: number;
@@ -107,7 +109,6 @@ const layOut = (points: FlowPoint[], width: number, height: number) => {
     return { x: xOf(i) - barWidth / 2, failed, limited };
   });
 
-  const every = Math.max(1, Math.ceil(points.length / Math.max(1, Math.floor(plotWidth / 104))));
   return {
     baseline,
     barWidth,
@@ -122,8 +123,31 @@ const layOut = (points: FlowPoint[], width: number, height: number) => {
       ...ticksUpTo(above).map((value) => ({ value, y: baseline - value * scale })),
       ...ticksUpTo(below).map((value) => ({ value, y: baseline + GAP + value * scale })),
     ],
-    timeTicks: points.map((p, i) => ({ time: p.time, x: xOf(i) })).filter((_, i) => i % every === 0),
   };
+};
+
+let ruler: CanvasRenderingContext2D | null = null;
+
+/** As wide as the text is drawn, which depends on the reader's language and clock. */
+const textWidth = (text: string) => {
+  ruler ??= document.createElement("canvas").getContext("2d");
+  if (!ruler) return text.length * 6;
+  ruler.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+  return ruler.measureText(text).width;
+};
+
+/** Evenly spaced, as close together as fits. Each is centred on its point, or as near as the edges allow. */
+const placeLabels = (points: FlowPoint[], { dots, right }: ReturnType<typeof layOut>, format: (iso: string) => string) => {
+  const labels = points.map(({ time }, i) => {
+    const text = format(time);
+    const width = textWidth(text);
+    const left = Math.max(AXIS_WIDTH, Math.min(dots[i].x - width / 2, right - width));
+    return { time, text, left, end: left + width };
+  });
+  for (let every = 1; ; every += 1) {
+    const shown = labels.filter((_, i) => i % every === 0);
+    if (shown.every(({ left }, i) => i === 0 || left >= shown[i - 1].end + LABEL_GAP)) return shown;
+  }
 };
 
 const useWidth = () => {
@@ -232,6 +256,7 @@ export function Flow({
     () => (width > 0 && points.length > 0 ? layOut(points, width, height) : null),
     [points, width, height],
   );
+  const labels = useMemo(() => (shape ? placeLabels(points, shape, formatTick) : []), [points, shape, formatTick]);
   const markerCounts = useMemo(() => {
     const counts = new Map<number, number>();
     for (const marker of markers ?? []) {
@@ -329,15 +354,15 @@ export function Flow({
                 </text>
               </g>
             ))}
-            {shape.timeTicks.map(({ time, x }, i) => (
+            {labels.map(({ time, text, left }) => (
               <text
                 key={time}
-                x={i === 0 ? AXIS_WIDTH : x}
+                data-time-label
+                x={left}
                 y={height - 6}
-                textAnchor={i === 0 ? "start" : x > shape.right - 48 ? "end" : "middle"}
                 className="fill-fg-3 text-[11px]"
               >
-                {formatTick(time)}
+                {text}
               </text>
             ))}
 
