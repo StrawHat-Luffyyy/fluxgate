@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-**Do not open a public issue.** Write to **SECURITY CONTACT NOT SET YET** <!-- TODO before publishing: a monitored address, or a link to this repository's private vulnerability reporting -->.
+**Do not open a public issue.** [Report it privately on GitHub](https://github.com/StrawHat-Luffyyy/fluxgate/security/advisories/new). You need a GitHub account, and only the maintainers can see the report.
 
 Say what you did, what happened, and which commit you ran. A request that shows the problem helps more than a description. Please test only against a deployment of your own: `pnpm demo` starts one.
 
