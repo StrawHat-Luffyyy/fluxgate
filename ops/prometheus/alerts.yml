@@ -1,7 +1,7 @@
 # Each alert links to its entry in docs/Runbook.md, and tests/unit/alerts.test.ts checks
 # that the entry and every metric exist. The rules themselves are tested by alerts.test.yml:
 #   docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool \
-#     prom/prometheus:v2.55.1 test rules alerts.test.yml
+#     prom/prometheus:v3.17.0 test rules alerts.test.yml
 groups:
   - name: fluxgate
     rules:

@@ -1,9 +1,13 @@
 // A stand-in upstream and webhook receiver for rehearsals. It answers with the headers it
-// received, and logs each webhook. Paths: /status/<code>, /slow/<ms>, anything else is 200.
+// received, and logs each webhook. Paths: /status/<code>, /slow/<ms> up to a minute, anything
+// else is 200.
 import { createServer } from "node:http";
+
+const MAX_DELAY_MS = 60_000;
 
 createServer((req, res) => {
   const [, kind, value] = req.url.split("/");
+  const delay = Number(value);
   let bytes = 0;
   req.on("data", (chunk) => (bytes += chunk.length));
   req.on("end", () => {
@@ -15,7 +19,7 @@ createServer((req, res) => {
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({ url: req.url, receivedBytes: bytes, headers: req.headers }));
       },
-      kind === "slow" ? Number(value) : 0,
+      kind === "slow" && delay <= MAX_DELAY_MS ? delay : 0,
     );
   });
 }).listen(4000, () => console.log("Rehearsal upstream listening"));
