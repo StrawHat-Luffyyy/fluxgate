@@ -33,16 +33,19 @@ startKeyUsageWriter();
 startIncidentSweeper();
 const worker = startWebhookWorker();
 
-const server: ServerType = serve({
-  fetch: app.fetch,
-  port: env.PORT,
-  serverOptions: {
-    keepAliveTimeout: env.KEEP_ALIVE_TIMEOUT_MS,
-    // Longer, so that it cannot be what ends a connection kept for its next request.
-    headersTimeout: env.KEEP_ALIVE_TIMEOUT_MS + 5_000,
+const server: ServerType = serve(
+  {
+    fetch: app.fetch,
+    port: env.PORT,
+    serverOptions: {
+      keepAliveTimeout: env.KEEP_ALIVE_TIMEOUT_MS,
+      // Longer, so that it cannot be what ends a connection kept for its next request.
+      headersTimeout: env.KEEP_ALIVE_TIMEOUT_MS + 5_000,
+    },
   },
-});
-log.info({ port: env.PORT, env: env.NODE_ENV }, `FluxGate listening on port ${env.PORT}`);
+  // Called once the port is open, with the address in use.
+  ({ port }) => log.info({ port, production: env.NODE_ENV === "production" }, `FluxGate listening on port ${port}`),
+);
 
 const closeServer = () =>
   new Promise<void>((resolve, reject) => {
