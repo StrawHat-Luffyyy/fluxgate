@@ -216,7 +216,7 @@ jobs:
       - name: Test the rules
         run: >
           docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool
-          prom/prometheus:v2.55.1 test rules alerts.test.yml
+          prom/prometheus:v3.17.0 test rules alerts.test.yml
 
   # -----------------------------------------------
   # Docker: build all images, start the whole demo, and prove it works. Then the same images

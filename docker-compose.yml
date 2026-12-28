@@ -180,7 +180,7 @@ services:
 
   prometheus:
     profiles: [full]
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:v3.17.0
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
