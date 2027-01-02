@@ -1,9 +1,9 @@
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-FROM python:3.12-slim AS runner
+FROM python:3.15-slim AS runner
 RUN groupadd --system fluxgate && useradd --system --gid fluxgate --no-create-home fluxgate
 
 COPY --from=builder /install /usr/local
